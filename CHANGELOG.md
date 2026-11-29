@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.86
+
+### Bugs Squashed
+
+- Fix delta index tracking for multi-part deltas and parallel tool calls ([#145](https://github.com/AnswerDotAI/fastllm/pull/145)), thanks to [@ncoop57](https://github.com/ncoop57)
+
+
 ## 0.0.85
 
 - refactor
