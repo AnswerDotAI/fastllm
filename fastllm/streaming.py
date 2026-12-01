@@ -12,14 +12,15 @@ from fastcore.utils import *
 from fastcore.meta import delegates
 from fasttransport.errors import *
 from .types import *
-from aidialog.msg_parts import Part, PartType, Msg, Text, Thinking, ToolUse, ToolResult, mk_part, fence_call_re, Completion
+from aidialog.msg_parts import Part, PartType, Msg, Text, Thinking, ToolUse, ToolResult, OutputImage, mk_part, fence_call_re, Completion
 
 # %% ../nbs/01_streaming.ipynb #400d628a
 class Delta(BasicRepr):
     "Normalized streaming delta event."
-    def __init__(self, text='', thinking='', refusal='', tool_calls=None, citations=None, finish_reason=None, usage=None, raw=None):
+    def __init__(self, text='', thinking='', refusal='', tool_calls=None, citations=None, finish_reason=None, usage=None, raw=None, images=None):
         if tool_calls is None: tool_calls = []
         if citations is None: citations = []
+        if images is None: images = []
         if raw is None: raw = {}
         store_attr()
     def __eq__(self, o): return type(o) is type(self) and self.__dict__ == o.__dict__
@@ -57,6 +58,7 @@ class PartAccum(BasicRepr):
         if p is None:
             if typ==PartType.tool_use: p = ToolUse(**tc_kwargs)
             elif typ==PartType.text:   p = Text(txt, citations=list(citations or []))
+            elif typ==PartType.output_image: p = OutputImage(**tc_kwargs)
             else:                      p = mk_part(typ, text=txt)
             self.parts[index] = p
         elif isinstance(p, ToolUse):
@@ -180,6 +182,9 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
                     except json.JSONDecodeError: continue
                 acc.arguments = args
                 yield acc
+        for img in d.images:
+            _, idx = _proc(d, 'output_image', ret=dict(text=img.text, mime=img.mime, raw=img.raw))
+            yield part_accum.parts[idx]
         r = _proc(d, 'refusal')
         if r[0]: yield _mk_delta_part('refusal', r[0]['refusal'])
         if d.finish_reason: fin = d.finish_reason

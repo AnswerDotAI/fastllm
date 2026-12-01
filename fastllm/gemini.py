@@ -19,7 +19,7 @@ from fasttransport.errors import APIError, api_error_from_event
 
 from .types import *
 from aidialog.msg_parts import (MdStr, Part, PartType, Msg, Completion, Text, Thinking, ToolUse, ToolResult, tool_text,
-    InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, data_url, url_mime)
+    InputImage, InputAudio, InputVideo, InputFile, OutputImage, sys_text, part_txt, data_url, url_mime)
 from .streaming import *
 from .streaming import mk_acollect_stream
 
@@ -103,12 +103,21 @@ def norm_finish(resp, tcs=None):
     r =  mp.get(reason, reason)
     return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
 
+# %% ../nbs/07_gemini.ipynb #11b4fd46
+def _is_inline_img(p): return 'inlineData' in p and p['inlineData'].get('mimeType', 'image/png').startswith('image/')
+
+def _inline_img(p):
+    d = p['inlineData']
+    mime = d.get('mimeType', 'image/png')
+    return OutputImage(f"data:{mime};base64,{d['data']}", mime=mime, raw=p)
+
 # %% ../nbs/07_gemini.ipynb #81c2ce3f
 def _gem_part_type(p):
     "Map Gemini part to canonical PartType."
     if 'functionCall' in p: return PartType.tool_use
     if 'executableCode' in p or 'codeExecutionResult' in p: return PartType.tool_result
     if p.get('thought'): return PartType.thinking
+    if _is_inline_img(p): return PartType.output_image
     return PartType.text
 
 def norm_parts(resp):
@@ -119,10 +128,12 @@ def norm_parts(resp):
     for p in _dedupe_fc_ids(nested_idx(c0, 'content', 'parts') or []):
         if 'toolCall' in p or 'toolResponse' in p: continue
         typ = _gem_part_type(p)
-        if typ == PartType.tool_use:      parts.append(_fn_call(p))
-        elif typ == PartType.thinking:    parts.append(Thinking(p.get("text",""), raw=p))
-        elif typ == PartType.tool_result: parts.append(ToolResult(text=p.get("text",""), raw=p))
-        else:                             parts.append(Text(p.get("text",""), raw=p))
+        if typ == PartType.tool_use:       parts.append(_fn_call(p))
+        elif typ == PartType.thinking:
+            if 'text' in p: parts.append(Thinking(p["text"], raw=p))
+        elif typ == PartType.output_image: parts.append(_inline_img(p))
+        elif typ == PartType.tool_result:  parts.append(ToolResult(text=p.get("text",""), raw=p))
+        else:                              parts.append(Text(p.get("text",""), raw=p))
     if txts := [p for p in parts if isinstance(p, Text)]: txts[0].citations = cites
     return parts
 
@@ -140,10 +151,11 @@ def norm_sse_event(ev, seen=None, **kwargs):
     parts = nested_idx(cand, 'content', 'parts') or []
     thinking = "".join(p.get("text","") for p in parts if p.get("thought") and "text" in p)
     txt = "".join(p.get("text","") for p in parts if not p.get("thought") and "text" in p)
+    imgs = [_inline_img(p) for p in parts if not p.get("thought") and _is_inline_img(p)]
     cites,call = grounding(cand) if 'groundingMetadata' in cand else ([], None)  # a search is reported once its grounding arrives
     tcs = _fn_calls(parts, seen=seen) + ([call] if call else [])
     if ev.get("error"): raise api_error_from_event(ev)
-    return Delta(text=txt, thinking=thinking, tool_calls=tcs, citations=cites, finish_reason=finish_reason, usage=norm_usage(ev), raw=ev, **kwargs)
+    return Delta(text=txt, thinking=thinking, tool_calls=tcs, citations=cites, finish_reason=finish_reason, usage=norm_usage(ev), raw=ev, images=imgs, **kwargs)
 
 # %% ../nbs/07_gemini.ipynb #ebd6fdd4
 def delta_index_fn(d, typ, last_typ, last_idx):
@@ -400,6 +412,8 @@ def mk_payload(msgs, model, vendor_name=None, **kwargs):
     if mt:=kwargs.get('max_tokens'):        gen_config['maxOutputTokens'] = mt
     if thk:=denorm_reasoning(kwargs.get('reasoning_effort'), model): gen_config['thinkingConfig'] = thk
     if (temp:=kwargs.get('temperature')) is not None: gen_config['temperature'] = temp
+    if rm:=kwargs.get('response_modalities'): gen_config['responseModalities'] = list(rm)
+    if ic:=kwargs.get('image_config'):        gen_config['imageConfig'] = ic
     if gen_config: payload['generationConfig'] = gen_config
     gem_tools = denorm_tool_schs(kwargs.get('tools')) if kwargs.get('tools') else []
     if (wopts:=kwargs.get('web_search_options')) is not None: gem_tools.append(denorm_web_search(wopts))
@@ -434,8 +448,12 @@ def cost(usage, m):
     in_txt = prompt_tot - cached - audio
     thoughts = raw.get('thoughtsTokenCount', 0) or 0
     cands    = raw.get('candidatesTokenCount', 0) or 0
+    img_rate = m.get('output_cost_per_image_token')
+    img_out  = sum(d['tokenCount'] for d in raw.get('candidatesTokensDetails', []) if d.get('modality')=='IMAGE') if img_rate else 0
+    out_txt  = max(0, cands - img_out)
     reason_rate = m.get('output_cost_per_reasoning_token') or out_rate
-    res  = in_txt * in_rate + cands * out_rate
+    res  = in_txt * in_rate + out_txt * out_rate
+    res += img_out * (img_rate or 0)
     res += cached * cache_rate
     res += audio  * (audio_rate or 0)
     res += thoughts * reason_rate

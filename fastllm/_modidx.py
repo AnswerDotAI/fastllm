@@ -156,6 +156,8 @@ d = { 'syms': { 'fastllm.acomplete': { 'fastllm.acomplete.split_vendor': ('acomp
                                 'fastllm.gemini.norm_tool_calls': ('gemini.html#norm_tool_calls', 'fastllm/gemini.py'),
                                 'fastllm.gemini.norm_usage': ('gemini.html#norm_usage', 'fastllm/gemini.py'),
                                 'fastllm.gemini.norm_finish': ('gemini.html#norm_finish', 'fastllm/gemini.py'),
+                                'fastllm.gemini._is_inline_img': ('gemini.html#_is_inline_img', 'fastllm/gemini.py'),
+                                'fastllm.gemini._inline_img': ('gemini.html#_inline_img', 'fastllm/gemini.py'),
                                 'fastllm.gemini._gem_part_type': ('gemini.html#_gem_part_type', 'fastllm/gemini.py'),
                                 'fastllm.gemini.norm_parts': ('gemini.html#norm_parts', 'fastllm/gemini.py'),
                                 'fastllm.gemini.raw_msg': ('gemini.html#raw_msg', 'fastllm/gemini.py'),
