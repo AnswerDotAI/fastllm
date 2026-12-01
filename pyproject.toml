@@ -26,9 +26,6 @@ fastllm-auth = "fastllm.codex:main"
 [project.urls]
 Repository = "https://github.com/AnswerDotAI/fastllm"
 
-[project.entry-points.nbdev]
-fastllm = "fastllm._modidx:d"
-
 [tool.setuptools.dynamic]
 version = {attr = "fastllm.__version__"}
 
@@ -38,16 +35,21 @@ include = ["fastllm*"]
 [tool.setuptools.package-data]
 fastllm = ["model_prices.json"]
 
+[tool.fastship]
+to-meta = ["export"]
+allowed-metadata-keys = ['solveit']
+allowed-cell-metadata-keys = ['solveit_ai']
+lib-path = "fastllm"
+math = "dollars"
+title = "fastllm"
+open-graph = true
+twitter-card = true
+toc = true
 [project.entry-points.fastaudit_import_allow]
 fastllm = "fastllm"
 
-[tool.nbdev]
-to_meta = ["export"]
-allowed_metadata_keys = ['solveit']
-allowed_cell_metadata_keys = ['solveit_ai']
-custom_sidebar = false
-lib_path = "fastllm"
-
+[project.entry-points.fastship]
+fastllm = "fastllm._modidx:d"
 [tool.chkstyle]
 skip_paths = ["_modidx.py"]
 ignore = ["undocumented-export", "exported-run"]
