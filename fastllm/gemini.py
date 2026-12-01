@@ -381,13 +381,14 @@ def denorm_tool_result(p:ToolResult):
     fr = dict(name=p.name or '', response={"content": "" if isinstance(p.text, list) else tool_text(p.text)})
     if p.id: fr['id'] = p.id
     if isinstance(p.text, list):
-        parts = []
+        texts, parts = [], []
         for pp in p.text:
-            if   isinstance(pp, Text):       parts.append({"text": pp.text or ""})
+            if   isinstance(pp, Text):       texts.append(pp.text or "")
             elif isinstance(pp, InputImage): parts.append(denorm_image(pp))
             elif isinstance(pp, InputFile):  parts.append(denorm_file(pp))
             else: raise ValueError(f"Gemini tool_result does not support {pp.type}")
-        fr['parts'] = parts
+        fr['response']['content'] = '\n'.join(texts)
+        if parts: fr['parts'] = parts
     return dict(functionResponse=fr)
 
 # %% ../nbs/07_gemini.ipynb #587d4fe5
