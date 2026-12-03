@@ -6,7 +6,7 @@
 __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_prices_url', 'sample_img_url', 'sample_doms',
            'haik45', 'haik', 'haik55', 'sonn45', 'sonn46', 'sonn5', 'sonn', 'sonn55', 'opus46', 'opus48', 'opus5',
            'opus', 'opus55', 'fable', 'claude_models', 'gpt55', 'codex53spark', 'sol', 'terra', 'luna', 'astra',
-           'gpt6s', 'flashlite', 'flash', 'argon', 'hydrogen', 'neon', 'carbon', 'gemini4s', 'gemini_models',
+           'gpt6s', 'flashlite', 'flash', 'argon', 'banana', 'hydrogen', 'neon', 'carbon', 'gemini4s', 'gemini_models',
            'muse_contrib', 'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm',
            'dsflash', 'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'effort_codes',
            'mimo_v25_common', 'codex_pricing', 'Usage', 'APIRegistry', 'mk_completion', 'rebuild_parts', 'fn_schema',
@@ -23,7 +23,7 @@ from importlib.metadata import entry_points
 from datetime import datetime, timezone
 from fastcore.utils import *
 from PIL import Image as PImg
-from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, Completion, StopResponse, FullResponse
+from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, OutputImage, Completion, StopResponse, FullResponse
 
 # %% ../nbs/00_types.ipynb #802ad832
 class Usage(BasicRepr):
@@ -52,6 +52,7 @@ def _repr_markdown_(self: Completion):
         if isinstance(p, Thinking):
             if p.text: content += f"\n::: details\n## Thinking\n\n{p.text}\n\n:::\n\n"
         elif isinstance(p, ToolUse): content += f"\n\n🔧 {p.name}({p.arguments})\n"
+        elif isinstance(p, OutputImage): content += f"\n\n![]({p.text})\n\n"
         elif txt := p.text: content += txt
     details = [f"model: `{self.model}`", f"finish_reason: `{self.finish_reason}`", f"usage: `{self.usage}`"]
     det_str = '\n- '.join(details)    
@@ -126,7 +127,7 @@ def fn_schema(t):
 # %% ../nbs/00_types.ipynb #28c698fe
 def payload_kwargs(msgs, model, stream=False, system=None, max_tokens=None, temperature=None, tools=None, tool_choice=None,
     parallel_tool_calls=None, previous_response_id=None, prompt_cache_key=None, reasoning_effort=None, web_search_options=None,
-    cache_idxs=None, ttl=None, stop_callables=None): pass
+    cache_idxs=None, ttl=None, stop_callables=None, response_modalities=None, image_config=None): pass
 
 # %% ../nbs/00_types.ipynb #0c582256
 async def provider_req(
@@ -227,6 +228,7 @@ sol,terra,luna,astra = gpt6s = 'gpt-6.2-sol gpt-6.1-terra gpt-6-luna gpt-6.2-ast
 flashlite = 'models/gemini-3.5-flash-lite'
 flash = 'models/gemini-3.8-flash'
 argon = 'models/gemini-4-argon'
+banana = 'models/gemini-nano-banana-2.1'
 hydrogen,neon,carbon = gemini4s = [f'models/gemini-4-{o}' for o in 'hydrogen neon carbon'.split()]
 gemini_models = flashlite, flash, *gemini4s
 muse_contrib,muse_ember,muse,muse_wonder = muses = [f'muse-{o}' for o in 'spark-1.3-contributor ember-1.0 spark-1.3 wonder-1.0'.split()]
@@ -234,7 +236,7 @@ _fw = 'accounts/fireworks/models/'
 _fw_names = 'qwen4-max minimax-m3p1-flash kimi-k3p1-pro glm-5p3-flash glm-5p3 deepseek-v4p1-flash-1017'
 qwen,minimax,kimi,glmflash,glm,dsflash = fw_models = [f'{_fw}{o}' for o in _fw_names.split()]
 _alias_names = '''haik45 haik haik55 sonn45 sonn46 sonn5 sonn sonn55 opus46 opus48 opus5 opus opus55 fable
-    gpt55 codex53spark sol terra luna astra flashlite flash hydrogen neon carbon argon
+    gpt55 codex53spark sol terra luna astra flashlite flash hydrogen neon carbon argon banana
     muse_contrib muse_ember muse muse_wonder qwen minimax kimi glmflash glm dsflash'''
 model_aliases = {k: globals()[k] for k in _alias_names.split()}
 
