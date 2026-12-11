@@ -7,7 +7,7 @@ Docs: https://AnswerDotAI.github.io/fastllm/types.md"""
 # %% auto #0
 __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_prices_url', 'sample_img_url', 'sample_doms',
            'haik45', 'haik', 'haik55', 'sonn45', 'sonn46', 'sonn5', 'sonn', 'sonn55', 'opus46', 'opus48', 'opus5',
-           'opus', 'opus55', 'fable', 'claude_models', 'gpt55', 'codex53spark', 'sol', 'terra', 'luna', 'astra',
+           'opus', 'opus55', 'fable', 'claude_models', 'gpt55', 'codex53spark', 'astra', 'sol', 'terra', 'luna',
            'gpt6s', 'flashlite', 'flash', 'hydrogen', 'neon', 'carbon', 'gemini4s', 'gemini_models', 'muse_contrib',
            'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm', 'dsflash',
            'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing', 'effort_codes',
@@ -225,7 +225,7 @@ fable = 'claude-fable-5-2'
 claude_models = haik55, sonn55, opus55, fable
 gpt55 = "gpt-5.5"
 codex53spark = "gpt-5.3-codex-spark"
-sol,terra,luna,astra = gpt6s = 'gpt-6.2-sol gpt-6.1-terra gpt-6-luna gpt-6.2-astra'.split()
+astra,sol,terra,luna = gpt6s = 'gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna'.split()
 flashlite = 'models/gemini-3.5-flash-lite'
 flash = 'models/gemini-3.8-flash'
 hydrogen,neon,carbon = gemini4s = [f'models/gemini-4-{o}' for o in 'hydrogen neon carbon'.split()]
@@ -268,6 +268,13 @@ modern_llm = dict(supports_function_calling=True, supports_tool_choice=True, sup
 
 # %% #8261dcd0
 register_model_info('gpt-5.4', vendor_name='openai', base='gpt-5.4', supports_web_search=True)
+register_model_info(astra, 'openai', **modern_llm, max_input_tokens=922_000, max_output_tokens=128_000, max_tokens=128_000,
+    supports_vision=True, supports_audio_input=True, supports_xhigh_reasoning_effort=True, supports_max_reasoning_effort=True,
+    search_context_cost_per_query=0.01, input_cost_per_token=8e-6, cache_read_input_token_cost=0.40e-6, output_cost_per_token=40e-6,
+    cache_creation_input_token_cost=10e-6, cache_creation_input_token_cost_above_12hr=20e-6,
+    input_cost_per_token_above_272k_tokens=16e-6, cache_read_input_token_cost_above_272k_tokens=0.80e-6,
+    output_cost_per_token_above_272k_tokens=60e-6, cache_creation_input_token_cost_above_272k_tokens=20e-6,
+    cache_creation_input_token_cost_above_12hr_above_272k_tokens=40e-6)
 
 register_model_info('glm-5.3-flash', vendor_name='zai', base='glm-5.3-flash', reasoning_effort_levels=['low', 'high', 'max'])
 register_model_info(glmflash, vendor_name='fireworks_ai', base='glm-5.3-flash', base_vendor_name='zai')
@@ -366,7 +373,7 @@ for model in claude_models: register_sub_model(model, 'claude_code', 'anthropic'
 # %% #bb0c4c2a
 # Codex serves only the suffixed names; bare `gpt-5.6` is rejected with a ChatGPT account.
 # Its window accepts 371,331 input tokens and rejects 371,981 on all three GPT-5.6 models.
-for model in (*gpt6s, 'gpt-6.1-sol', 'gpt-6-astra'): register_sub_model(model, 'codex', 'openai', max_input_tokens=371_000)
+for model in (*gpt6s, 'gpt-6.1-sol'): register_sub_model(model, 'codex', 'openai', max_input_tokens=371_000)
 
 # %% #004c0b30
 def find_models(substr:str):
