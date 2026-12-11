@@ -237,14 +237,15 @@ def denorm_tool_choice(v):
     return {'type': 'tool', 'name': v}
 
 # %% #310f1e75
-def denorm_reasoning(v):
-    "Map canonical reasoning_effort to Anthropic adaptive thinking + output_config."
+def denorm_reasoning(v, vendor_name=None):
+    "Map canonical reasoning effort to the vendor's Messages API thinking settings."
+    if v is None or isinstance(v, dict): return v
     mp = dict(minimal='low', low='low', medium='medium', high='high', xhigh='xhigh', max='max')
-    err = ValueError(f"Invalid reasoning effort for Anthropic: {v}, accepted string values are: {list(mp)} and dicts are passthrough")
-    if v is None: return None
-    elif isinstance(v, dict): return v
-    elif isinstance(v, str) and v in mp:  return {"thinking": {"type": "adaptive"}, "output_config": {"effort": mp.get(v)}}
-    raise err
+    if isinstance(v, str):
+        if vendor_name=='mimo' and (v=='none' or v in mp): return dict(thinking=dict(type='disabled' if v=='none' else 'enabled'))
+        if v in mp: return dict(thinking=dict(type='adaptive'), output_config=dict(effort=mp[v]))
+    levels = ['none', *mp] if vendor_name=='mimo' else list(mp)
+    raise ValueError(f"Invalid reasoning effort for {vendor_name or 'Anthropic'}: {v}, accepted string values are: {levels} and dicts are passthrough")
 
 # %% #8fa9fbb8
 def denorm_web_search(v):
@@ -348,7 +349,7 @@ def mk_payload(msgs, model, vendor_name=None, **kwargs):
     if sp:=kwargs.get('system'):            payload['system'] = denorm_system(sp)
     if tools:=kwargs.get('tools'):          payload['tools'] = denorm_tool_schs(tools)
     if tchc:=kwargs.get('tool_choice'):     payload['tool_choice'] = denorm_tool_choice(tchc)
-    if thk:=kwargs.get('reasoning_effort'): payload.update(denorm_reasoning(thk))
+    if thk:=kwargs.get('reasoning_effort'): payload.update(denorm_reasoning(thk, vendor_name))
     if (wopts:=kwargs.get('web_search_options')) is not None: payload.setdefault('tools', []).append(denorm_web_search(wopts))
     if (temp:=kwargs.get('temperature')) is not None: payload['temperature'] = temp
     return payload
