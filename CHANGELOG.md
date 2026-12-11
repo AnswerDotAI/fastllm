@@ -2,6 +2,17 @@
 
 <!-- do not remove -->
 
+## 0.0.87
+
+### New Features
+
+- Update MiMo v2.6, Muse Ember 1.1, and Flash pricing; add MiMo thinking toggle; remove Argon and Mercury 2.5 ([#149](https://github.com/AnswerDotAI/fastllm/issues/149))
+
+### Bug Fixes
+
+- Guard `__file__` lookup in `model_prices_meta` and migrate to fastship ([#148](https://github.com/AnswerDotAI/fastllm/pull/148)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.86
 
 ### Bugs Squashed
