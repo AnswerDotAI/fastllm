@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.89
+
+### New Features
+
+- Increase Codex GPT-6 `max_input_tokens` limit from 371k to 921k ([#150](https://github.com/AnswerDotAI/fastllm/issues/150))
+
+
 ## 0.0.88
 
 - astra 6.3
