@@ -372,8 +372,8 @@ for model in claude_models: register_sub_model(model, 'claude_code', 'anthropic'
 
 # %% #bb0c4c2a
 # Codex serves only the suffixed names; bare `gpt-5.6` is rejected with a ChatGPT account.
-# Its window accepts 371,331 input tokens and rejects 371,981 on all three GPT-5.6 models.
-for model in (*gpt6s, 'gpt-6.1-sol'): register_sub_model(model, 'codex', 'openai', max_input_tokens=371_000)
+# Measured Codex input limits: 921,241 for Astra 6.3, 921,624 for Sol 6.2 and 921,858 for Terra 6.1 and Luna 6.
+for model in (*gpt6s, 'gpt-6.1-sol'): register_sub_model(model, 'codex', 'openai', max_input_tokens=921_000)
 
 # %% #004c0b30
 def find_models(substr:str):
