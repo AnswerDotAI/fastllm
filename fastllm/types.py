@@ -11,15 +11,14 @@ __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_
            'gpt6s', 'flashlite', 'flash', 'hydrogen', 'neon', 'carbon', 'gemini4s', 'gemini_models', 'muse_contrib',
            'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm', 'dsflash',
            'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing', 'effort_codes',
-           'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'APIRegistry', 'mk_completion', 'rebuild_parts',
-           'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'wrap_typed', 'unwrap_typed', 'resize_b64',
-           'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info', 'get_model_info',
-           'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model', 'find_models',
-           'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
+           'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'APIRegistry', 'mk_completion',
+           'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'wrap_typed', 'unwrap_typed',
+           'resize_b64', 'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info',
+           'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model',
+           'find_models', 'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
 
 # %% #b4d047fd
 import httpx2, base64, io
-from fasttransport.core import AsyncHttpCli
 import fasttransport.errors  # patches httpx2 exceptions with .api_error(), which provider_req relies on
 from importlib.metadata import entry_points
 from datetime import datetime, timezone
@@ -37,10 +36,31 @@ class Usage(BasicRepr):
     def __eq__(self, o): return type(o) is type(self) and self.__dict__ == o.__dict__
 
 # %% #bae1c130
-@patch
-def __add__(self:Usage, o):
-    fields = 'prompt_tokens completion_tokens total_tokens cached_tokens cache_creation_tokens reasoning_tokens search_queries'.split()
-    return Usage(**{k: getattr(self, k)+getattr(o, k) for k in fields}, raw=o.raw)
+class UsageStats:
+    def __init__(self, model='', prompt_tokens=0, completion_tokens=0, total_tokens=0, cached_tokens=0,
+        cache_creation_tokens=0, reasoning_tokens=0, web_search_requests=0, cost=0.0): store_attr()
+
+    _tokens = 'prompt_tokens completion_tokens total_tokens cached_tokens cache_creation_tokens reasoning_tokens'.split()
+
+    @classmethod
+    def from_response(cls, r):
+        tokens = {k:getattr(r.usage, k) or 0 for k in cls._tokens}
+        return cls(**tokens, model=r.model or '', web_search_requests=r.usage.search_queries, cost=r.cost)
+
+    def __add__(self, other):
+        totals = {k:getattr(self, k) + getattr(other, k) for k in self._tokens + ['web_search_requests', 'cost']}
+        return UsageStats(**totals, model=other.model or self.model)
+    def __radd__(self, other): return self if other is None or other == 0 else self + other
+
+    def __repr__(self):
+        hit = f"{100*self.cached_tokens/self.prompt_tokens:.1f}%" if self.prompt_tokens else "N/A"
+        parts = [f"total={self.total_tokens:,}", f"in={self.prompt_tokens:,}", f"out={self.completion_tokens:,}", f"cached={hit}"]
+        if self.cache_creation_tokens: parts.append(f"cache_new={self.cache_creation_tokens:,}")
+        if self.reasoning_tokens: parts.append(f"reasoning={self.reasoning_tokens:,}")
+        if self.web_search_requests: parts.append(f"searches={self.web_search_requests}")
+        if self.cost: parts.append(f"${self.cost:.4f}")
+        if self.model: parts.append(self.model.split('/')[-1])
+        return ' | '.join(parts)
 
 # %% #4901e693
 @patch(as_prop=True)
@@ -334,9 +354,8 @@ def effort_kwargs(model, effort, vendor_name):
 
 
 # %% #948d55d0
-register_model_info('deepseek-flash', vendor_name='deepseek', base='deepseek-v4-flash',
-    supports_native_structured_output=True, supports_vision=True, supports_image_input=True,
-    reasoning_effort_levels=['low', 'high', 'max'], input_cost_per_token=0.15e-6,
+register_model_info('deepseek-flash', vendor_name='deepseek', base='deepseek-v4-flash', supports_native_structured_output=True,
+    supports_vision=True, supports_image_input=True, reasoning_effort_levels=['low', 'high', 'max'], input_cost_per_token=0.15e-6,
     input_cost_per_token_cache_hit=0.003e-6, cache_read_input_token_cost=0.003e-6, output_cost_per_token=0.6e-6)
 
 mimo_flash,mimo_pro = 'mimo-v2.6-flash', 'mimo-v2.6-pro'

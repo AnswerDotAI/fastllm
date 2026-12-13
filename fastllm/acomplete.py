@@ -9,7 +9,7 @@ __all__ = ['vendor_mapping', 'vendor_doms', 'defaults', 'split_vendor', 'resolve
            'ContextWindowExceededError', 'build_payload', 'acomplete']
 
 # %% #f2f57253
-import asyncio,json,httpx2
+import asyncio, httpx2
 from fastcore.utils import *
 from fastcore.meta import *
 from fasttransport.core import AsyncHttpCli
@@ -17,8 +17,7 @@ from fasttransport.errors import APIError
 
 from .types import *
 from .codex import *
-from aidialog.msg_parts import (Part, PartType, Msg, Text, Thinking, ToolUse, ToolResult, InputImage, InputAudio, InputVideo,
-    InputFile, mk_tool_res_msg, Completion)
+from aidialog.msg_parts import Msg, Text, ToolResult
 from .streaming import *
 from .openai_responses import *
 from .openai_chat import *
@@ -227,7 +226,9 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
         auth = vendor_auth.get(vendor_name)
         if auth and not (api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
         proxy_url, send_model, info_vendor = _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url)
-        if proxy_url: cli, api_name, vendor_name = mk_client(model=send_model, api_name='openai', base_url=proxy_url)
+        if proxy_url:
+            cli, api_name, vendor_name = mk_client(model=send_model, api_name='openai', base_url=proxy_url)
+            kwargs['proxy'] = True
         else: cli, api_name, vendor_name = mk_client(model=model, vendor_name=vendor_name, api_name=api_name,
             api_key=api_key, oauth_token=oauth_token, base_url=base_url)
         info_vendor = info_vendor or vendor_name

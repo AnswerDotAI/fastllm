@@ -19,8 +19,8 @@ from fastcore.meta import *
 from fasttransport.errors import api_error_from_event
 
 from .types import *
-from aidialog.msg_parts import (Completion, Part, PartType, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text, MdStr,
-    InputImage, InputAudio, InputVideo, InputFile, mk_tool_res_msg, sys_text, part_txt, resp_part)
+from aidialog.msg_parts import (Completion, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text, MdStr,
+    InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, resp_part)
 from .streaming import *
 from .streaming import mk_acollect_stream
 
@@ -57,8 +57,9 @@ def norm_usage(resp):
     reasoning = int(cd.get("reasoning_tokens", 0) or 0)
     server_tool_use = dict(Counter(o['type'] for o in resp.get('output', []) if o.get('type') != 'function_call' and o.get('type', '').endswith('_call')))
     if server_tool_use: usg['server_tool_use'] = server_tool_use
-    return Usage(prompt_tokens=pt, completion_tokens=ct, total_tokens=tt,
-        cached_tokens=cached, cache_creation_tokens=cache_create, reasoning_tokens=reasoning, search_queries=server_tool_use.get('web_search_call', 0), raw=usg)
+    searches = usg.get('web_search_requests', server_tool_use.get('web_search_call', 0))
+    return Usage(prompt_tokens=pt, completion_tokens=ct, total_tokens=tt, cached_tokens=cached,
+        cache_creation_tokens=cache_create, reasoning_tokens=reasoning, search_queries=searches, raw=usg)
 
 # %% #95102df4
 def norm_finish(resp, tcs=None):
@@ -66,7 +67,7 @@ def norm_finish(resp, tcs=None):
     reason = resp.get("status")
     if reason == 'incomplete': reason = nested_idx(resp, 'incomplete_details', 'reason') or reason
     mp = dict(completed=FinishReason.stop, incomplete=FinishReason.length, max_output_tokens=FinishReason.length,
-              content_filter=FinishReason.content_filter, failed=FinishReason.content_filter)
+        content_filter=FinishReason.content_filter, failed=FinishReason.content_filter)
     r =  mp.get(reason, reason)
     return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
 
@@ -141,8 +142,16 @@ def collate_raw(deltas):
 @delegates(mk_acollect_stream, but=['index_fn', 'api_name'])
 async def acollect_stream(resp, **kwargs):
     res = mk_acollect_stream(norm_and_yield(resp, norm_sse_event), index_fn=delta_index_fn, api_name='openai', **kwargs)
+    stopped = False
     async for o in res:
-        if isinstance(o, Completion): search_hits(o.message.content)
+        if isinstance(o, Status): stopped = True
+        if isinstance(o, Completion):
+            deltas = o.raw['deltas']
+            final = deltas and deltas[-1].raw.get('response')
+            if final and 'messages' in final:
+                o.message.raw_api, o.message.raw = 'fastllm', final['messages']
+                if not stopped: o.message.content = norm_parts(final)
+            else: search_hits(o.message.content)
         yield o
 
 # %% #9608e813
@@ -167,10 +176,11 @@ def denorm_assistant(m:Msg):
     return items
 
 # %% #64883b99
-def denorm_msgs(msgs:list[Msg]):
+def denorm_msgs(msgs:list[Msg], proxy=False):
     res = []
     for m in msgs:
-        if m.role == 'user':        res.append(denorm_user(m))
+        if proxy and m.raw_api == 'fastllm': res.extend(m.raw)
+        elif m.role == 'user':      res.append(denorm_user(m))
         elif m.role == 'assistant': res.extend(denorm_assistant(m))
         elif m.role == 'tool':      res.extend(denorm_tool(m))
     return res
@@ -178,14 +188,12 @@ def denorm_msgs(msgs:list[Msg]):
 # %% #f280226d
 def denorm_tool_schs(tools):
     "Convert canonical tools to OpenAI Responses format."
-    out = []
-    for t in tools:
-        if isinstance(t, dict) and t.get('type')=='function' and 'name' in t and 'parameters' in t: out.append(t); continue
-        fn = fn_schema(t)
-        if fn is None: out.append(t); continue
+    def convert(t):
+        if isinstance(t, dict) and t.get('type')=='function' and 'name' in t and 'parameters' in t: return t
+        if (fn := fn_schema(t)) is None: return t
         name, desc, params = fn
-        out.append(dict(type='function', name=name, description=desc, parameters=params))
-    return out
+        return dict(type='function', name=name, description=desc, parameters=params)
+    return [convert(t) for t in tools]
 
 # %% #a6bc189c
 def denorm_tool_choice(v):
@@ -252,9 +260,9 @@ def denorm_tool_result(m:ToolResult):
 
 # %% #9b0f81a4
 @delegates(payload_kwargs)
-def mk_payload(msgs, model, vendor_name=None, **kwargs):
+def mk_payload(msgs, model, vendor_name=None, proxy=False, **kwargs):
     payload = dict(model=model)
-    inp = denorm_msgs(msgs) if msgs else []
+    inp = denorm_msgs(msgs, proxy) if msgs else []
     if (sp:=kwargs.get('system')) and not kwargs.get('previous_response_id'): inp = [denorm_system(sp), *inp]
     if inp: payload['input'] = inp
     if stream:=kwargs.get('stream'):        payload['stream'] = True
