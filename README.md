@@ -221,4 +221,3 @@ The media adapters support the following part types:
 | `InputFile` | Yes | Yes | Yes | Yes |
 
 Media parts accept a URL or base64 data URL as their `text`. An unsupported combination raises `ValueError`.
-
