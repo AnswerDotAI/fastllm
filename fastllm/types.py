@@ -12,10 +12,10 @@ __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_
            'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm', 'dsflash',
            'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing', 'effort_codes',
            'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'APIRegistry', 'mk_completion',
-           'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'wrap_typed', 'unwrap_typed',
-           'resize_b64', 'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info',
-           'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model',
-           'find_models', 'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
+           'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64',
+           'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info', 'get_model_info',
+           'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model', 'find_models',
+           'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
 
 # %% #b4d047fd
 import httpx2, base64, io
@@ -24,7 +24,7 @@ from importlib.metadata import entry_points
 from datetime import datetime, timezone
 from fastcore.utils import *
 from PIL import Image as PImg
-from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, Completion, StopResponse, FullResponse
+from aidialog.msg_parts import Msg, Text, Thinking, ToolUse, Completion
 
 # %% #802ad832
 class Usage(BasicRepr):
@@ -175,20 +175,6 @@ def get_api_key(api_key, default):
     key = api_key or os.getenv(default)
     if not key: raise ValueError(f"Missing API key: set environment variable '{default}' or pass `api_key` parameter")
     return key
-
-# %% #e6e9ac99
-_typed_re = re.compile(r'^𝍁(\w+)𝍁(.+)$', re.S)
-_typed_strs = {c.__name__: c for c in (StopResponse, FullResponse)}
-
-def wrap_typed(s):
-    "Prefix a `str` subclass with `𝍁TypeName𝍁` for transmission as plain text"
-    return s if type(s) is str else f'𝍁{type(s).__name__}𝍁{s}'
-
-def unwrap_typed(s):
-    "Decode a `𝍁TypeName𝍁` prefix, creating a `str` subclass for an unknown name"
-    if not (m := _typed_re.match(s)): return s
-    nm,body = m.groups()
-    return _typed_strs.setdefault(nm, type(nm, (str,), {}))(body)
 
 # %% #25e9cd60
 def resize_b64(b64, max_sz):
