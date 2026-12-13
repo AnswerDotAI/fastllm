@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.90
+
+### New Features
+
+- Refactor Responses streaming and host tool handling, move UsageStats to types, and add proxy message replay ([#151](https://github.com/AnswerDotAI/fastllm/issues/151))
+
+
 ## 0.0.89
 
 ### New Features
