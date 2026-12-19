@@ -2,7 +2,11 @@
 
 <!-- do not remove -->
 
-## 0.0.91
+## 0.0.92
+
+### New Features
+
+- helium ([#152](https://github.com/AnswerDotAI/fastllm/issues/152))
 
 
 ## 0.0.90
