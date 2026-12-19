@@ -332,8 +332,9 @@ _gem_think_levels  = dict(minimal='low', low='low', medium='medium', high='high'
 def denorm_reasoning(v, model=''):
     "Map canonical reasoning_effort to Gemini thinkingConfig (uses thinkingLevel for Gemini 3+)."
     if v is None or isinstance(v, dict): return v
-    if 'gemini-4' in model and isinstance(v, str): v = resolve_effort(effort_levels(get_model_info(model)), v) or 'low'
-    use_levels = 'gemini-3' in model or 'gemini-4' in model
+    modern = 'gemini-4' in model or model in (helium, helium.removeprefix('models/'))
+    if modern and isinstance(v, str): v = resolve_effort(effort_levels(get_model_info(model)), v) or 'low'
+    use_levels = modern or 'gemini-3' in model
     values = _gem_think_levels if use_levels else _gem_think_budgets
     if not isinstance(v, str) or v not in values:
         raise ValueError(f"Invalid reasoning effort for Gemini: {v!r}; expected one of {list(values)}, a dict, or None")
