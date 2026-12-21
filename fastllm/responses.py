@@ -193,12 +193,17 @@ class ResponseTurn(BasicRepr):
     "A prepared Responses request for one provider call."
     def __init__(self, id, created_at, body, history, new_msgs, system='', previous=None, server_tools=None, call_kwargs=None):
         store_attr(but='new_msgs')
-        self.provider_messages = new_msgs if self.provider_previous_id else list(history)
         if server_tools is None: self.server_tools = {}
         if call_kwargs is None: self.call_kwargs = {}
-
-    @property
-    def provider_previous_id(self): return self.previous.provider_response_id if self.previous else None
+        self.provider_previous_id = previous.provider_response_id if previous else None
+        self.provider_messages = new_msgs if self.provider_previous_id else list(history)
+        reasoning = body.get('reasoning') or {}
+        tools = list(body.get('tools') or []) + [dict(type='function', **get_schema(f, pname='parameters')) for f in self.server_tools.values()]
+        instructions = '\n\n'.join(filter(None, [body.get('instructions'), system])) or None
+        self.provider_kwargs = dict(model=body['model'], previous_response_id=self.provider_previous_id, system=instructions, tools=tools or None,
+            prompt_cache_key=body['prompt_cache_key'], tool_choice=body.get('tool_choice'), parallel_tool_calls=body.get('parallel_tool_calls', True),
+            reasoning_effort=reasoning.get('effort'), max_tokens=body.get('max_output_tokens'), temperature=body.get('temperature'),
+            cache_idxs=body.get('cache_idxs'), ttl=body.get('ttl'), web_search_options=body.get('web_search_options'))
 
 # %% #a648297f
 class AsyncResponses:
@@ -224,22 +229,9 @@ class AsyncResponses:
 
 # %% #373f7d5e
 @patch
-def provider_kwargs(self:AsyncResponses, turn):
-    "Provider request options shared by calling and input inspection"
-    body = turn.body
-    reasoning = body.get('reasoning') or {}
-    tools = list(body.get('tools') or []) + [dict(type='function', **get_schema(f, pname='parameters')) for f in turn.server_tools.values()]
-    system = '\n\n'.join(filter(None, [body.get('instructions'), turn.system])) or None
-    kwargs = dict(model=body['model'], previous_response_id=turn.provider_previous_id, system=system, tools=tools or None)
-    kwargs.update(prompt_cache_key=body['prompt_cache_key'], tool_choice=body.get('tool_choice'), parallel_tool_calls=body.get('parallel_tool_calls', True),
-        reasoning_effort=reasoning.get('effort'), max_tokens=body.get('max_output_tokens'), temperature=body.get('temperature'),
-        cache_idxs=body.get('cache_idxs'), ttl=body.get('ttl'), web_search_options=body.get('web_search_options'))
-    return kwargs
-
-@patch
 async def call(self:AsyncResponses, turn):
     "Start a provider stream, waiting for its first chunk before returning"
-    stream = await acomplete(turn.provider_messages, stream=True, **self.provider_kwargs(turn), **turn.call_kwargs)
+    stream = await acomplete(turn.provider_messages, stream=True, **turn.provider_kwargs, **turn.call_kwargs)
     first = await anext(stream)
     async def _rest():
         yield first
@@ -249,17 +241,17 @@ async def call(self:AsyncResponses, turn):
 
 # %% #4f424285
 @patch
-def state(self:AsyncResponses, turn, comp, results=()):
+def state(self:ResponseTurn, comp, results=()):
     "Build the next continuation state; `results` are server tool results answering `comp`'s calls."
     _sync_raw_call_ids(comp.message)
-    history = (*turn.history, comp.message, *([Msg('tool', list(results))] if results else []))
-    return ResponseState(turn.id, turn.body['model'], history, comp.response_id, turn.body['prompt_cache_key'], turn.system)
+    history = (*self.history, comp.message, *([Msg('tool', list(results))] if results else []))
+    return ResponseState(self.id, self.body['model'], history, comp.response_id, self.body['prompt_cache_key'], self.system)
 
 # %% #7615b274
 @patch
-def server_turn(self:AsyncResponses, turn, state):
+def server_turn(self:ResponseTurn, state):
     "Continue the same public response with the host's results, the last message in `state.history`."
-    return ResponseTurn(turn.id, turn.created_at, turn.body, state.history, [state.history[-1]], turn.system, state, turn.server_tools, turn.call_kwargs)
+    return ResponseTurn(self.id, self.created_at, self.body, state.history, [state.history[-1]], self.system, state, self.server_tools, self.call_kwargs)
 
 # %% #25502099
 def response_event(event_type, sequence_number, **kwargs):
@@ -423,9 +415,9 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
                     for event in sse.part_events(tc): yield event
             events,results,again = await sse.end_step(comp.tool_calls)
             for event in events: yield event
-            next_state = self.state(turn, comp, results)
+            next_state = turn.state(comp, results)
             if not again: break
-            turn = self.server_turn(turn, next_state)
+            turn = turn.server_turn(next_state)
         _finish_response(response, sse.output, comp.finish_reason, stats)
         response['messages'] = [msg2dict(m) for m in next_state.history[start:]]
         if finalize:
