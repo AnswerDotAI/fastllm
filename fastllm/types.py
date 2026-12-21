@@ -6,13 +6,13 @@ Docs: https://AnswerDotAI.github.io/fastllm/types.md"""
 
 # %% auto #0
 __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_prices_url', 'sample_img_url', 'sample_doms',
-           'haik45', 'haik', 'haik55', 'sonn45', 'sonn46', 'sonn5', 'sonn', 'sonn55', 'opus46', 'opus48', 'opus5',
-           'opus', 'opus55', 'fable', 'claude_models', 'gpt55', 'codex53spark', 'astra', 'sol', 'terra', 'luna',
-           'gpt6s', 'flashlite', 'flash', 'helium', 'neon', 'carbon', 'gemini4s', 'gemini_models', 'muse_contrib',
-           'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm', 'dsflash',
-           'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing', 'effort_codes',
-           'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'APIRegistry', 'mk_completion',
-           'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64',
+           'haik45', 'haik', 'haik55', 'sonn45', 'sonn46', 'sonn5', 'sonn55', 'sonn', 'sonn56', 'opus46', 'opus48',
+           'opus5', 'opus55', 'opus', 'opus56', 'fable', 'claude_models', 'gpt55', 'codex53spark', 'astra', 'sol',
+           'terra', 'luna', 'gpt6s', 'flashlite', 'flash', 'helium', 'neon', 'carbon', 'gemini4s', 'gemini_models',
+           'muse_contrib', 'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm',
+           'dsflash', 'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing',
+           'effort_codes', 'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'APIRegistry',
+           'mk_completion', 'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64',
            'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info', 'get_model_info',
            'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model', 'find_models',
            'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
@@ -222,13 +222,15 @@ haik = haik55 = "claude-haiku-5-5"
 sonn45 = "claude-sonnet-4-5"
 sonn46 = "claude-sonnet-4-6"
 sonn5 = "claude-sonnet-5"
-sonn = sonn55 = "claude-sonnet-5-5"
+sonn55 = "claude-sonnet-5-5"
+sonn = sonn56 = "claude-sonnet-5-6"
 opus46 = "claude-opus-4-6"
 opus48 = "claude-opus-4-8"
 opus5 = "claude-opus-5"
-opus = opus55 = "claude-opus-5-5"
+opus55 = "claude-opus-5-5"
+opus = opus56 = "claude-opus-5-6"
 fable = 'claude-fable-5-2'
-claude_models = haik55, sonn55, opus55, fable
+claude_models = haik55, sonn, opus, fable
 gpt55 = "gpt-5.5"
 codex53spark = "gpt-5.3-codex-spark"
 astra,sol,terra,luna = gpt6s = 'gpt-6.3-astra gpt-6.2-sol gpt-6.1-terra gpt-6-luna'.split()
@@ -240,7 +242,7 @@ muse_contrib,muse_ember,muse,muse_wonder = muses = [f'muse-{o}' for o in 'spark-
 _fw = 'accounts/fireworks/models/'
 _fw_names = 'qwen4-max minimax-m3p1-flash kimi-k3p1-pro glm-5p3-flash glm-5p3 deepseek-v4p1-flash-1017'
 qwen,minimax,kimi,glmflash,glm,dsflash = fw_models = [f'{_fw}{o}' for o in _fw_names.split()]
-_alias_names = '''haik45 haik haik55 sonn45 sonn46 sonn5 sonn sonn55 opus46 opus48 opus5 opus opus55 fable
+_alias_names = '''haik45 haik haik55 sonn45 sonn46 sonn5 sonn55 sonn sonn56 opus46 opus48 opus5 opus55 opus opus56 fable
     gpt55 codex53spark sol terra luna astra flashlite flash helium neon carbon
     muse_contrib muse_ember muse muse_wonder qwen minimax kimi glmflash glm dsflash'''
 model_aliases = {k: globals()[k] for k in _alias_names.split()}
