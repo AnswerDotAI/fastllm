@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.95
+
+### New Features
+
+- Support Claude Sonnet 5.6 and Opus 5.6 ([#155](https://github.com/AnswerDotAI/fastllm/pull/155)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.94
 
 ### New Features
