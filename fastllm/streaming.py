@@ -128,72 +128,60 @@ class Status(BasicRepr):
     @property
     def formatted(self): return '🧠'
 
-def _mk_delta_part(name, val):
-    "Wrap one collected delta field as a `Part`"
-    if name=='citations': return Text('', citations=val)
-    return mk_part(getattr(PartType, name), text=val)
-
 # %% #fc71790b
 async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_name=None, stop_callables=None):
     "Collect a Delta stream, yielding incremental `Part`s and a final Completion."
     part_accum,deltas,stop_callables = PartAccum(), [], L(stop_callables)
-    fin, usg, typ, last_typ, last_idx = [None]*5
-    def _fidx(d, name, pt=None):
-        nonlocal typ, last_typ, last_idx
-        typ = getattr(PartType, pt or name)
-        idx,last_idx = index_fn(d, typ, last_typ, last_idx)
-        last_typ = typ
-        return idx
-    def _proc(d, name, pt=None, kw='txt', ret=None):
-        if not ret and not (val := getattr(d, name)): return None, None
-        idx = _fidx(d, name, pt)
-        part_accum.append(typ, idx, **(ret or {kw: val}))
-        return ret or {name: val}, idx
-    def _yield_parts(d):
-        for name,pt,kw in [('text',None,'txt'), ('thinking',None,'txt'), ('citations','text','citations')]:
-            r,_ = _proc(d, name, pt=pt, kw=kw)
-            if r: yield _mk_delta_part(name, r[name])
-    stop, stop_yielded = False, False
+    fin = usg = last_typ = last_idx = None
+    def append(d, typ, tc=None, **fields):
+        nonlocal last_typ, last_idx
+        if d.tool_calls and (tc is None or len(d.tool_calls)>1):
+            # Index only the current part, keeping the complete event for replay.
+            d = copy.copy(d)
+            d.tool_calls = [tc] if tc else []
+        idx,next_idx = index_fn(d, typ, last_typ, last_idx)
+        if tc and tc.arguments=={'_done': True}:
+            acc = part_accum.parts.get(idx)
+            if not isinstance(acc, ToolUse) or not isinstance(acc.arguments, str): return
+            acc.arguments = json.loads(acc.arguments or '{}')
+            return acc
+        last_typ,last_idx = typ,next_idx
+        if tc is None: return part_accum.append(typ, idx, **fields)
+
+        args = tc.arguments.get('_delta', tc.arguments)
+        part_accum.append(typ, idx, id=tc.id, name=tc.name, arguments=args, server=tc.server, text=tc.text, raw=tc.raw)
+        acc = part_accum.parts[idx]
+        if isinstance(args, str) and args.rstrip().endswith('}'):
+            try: acc.arguments = json.loads(acc.arguments)
+            except json.JSONDecodeError: return
+        elif not isinstance(args, dict) or '_delta' in tc.arguments: return
+        return acc
+
+    stop = False
     async for d in it:
-        # Check stop condition and yield stop delta
-        if not stop: stop = stop_and_trim(part_accum, d, stop_callables)
-        if stop and not stop_yielded:
-            for r in _yield_parts(d): yield r
-            stop_yielded = True
-        # If stop the remaining deltas are yielded as processing
+        if not stop:
+            if stop_callables: stop = stop_and_trim(part_accum, d, stop_callables)
+            for typ,value in ((PartType.text, d.text), (PartType.thinking, d.thinking)):
+                if value:
+                    append(d, typ, txt=value)
+                    yield mk_part(typ, text=value)
+            if d.citations:
+                append(d, PartType.text, citations=d.citations)
+                yield Text('', citations=d.citations)
         if stop: yield Status('processing')
-        else:
-            for r in _yield_parts(d): yield r
-        # Rest incl. tools, finish reason, usage is processed independently
         for tc in d.tool_calls:
-            if tc.arguments == {'_done': True}:
-                idx, _ = index_fn(d, PartType.tool_use, last_typ, last_idx)
-                acc = part_accum.parts.get(idx)
-                if isinstance(acc, ToolUse) and isinstance(acc.arguments, str):
-                    acc.arguments = json.loads(acc.arguments) if acc.arguments else {}
-                    yield acc
-                continue
-            args = tc.arguments.get('_delta', tc.arguments)
-            _, idx = _proc(d, 'tool_use', ret=dict(id=tc.id, name=tc.name, arguments=args, server=tc.server, text=tc.text, raw=tc.raw))
-            if (isinstance(args, str) and args.endswith('}')) or (isinstance(args, dict) and '_delta' not in tc.arguments): # tool call ready
-                acc = part_accum.parts[idx]
-                if isinstance(args, str):
-                    try: args = json.loads(acc.arguments) if args else {}
-                    except json.JSONDecodeError: continue
-                acc.arguments = args
-                yield acc
-        r = _proc(d, 'refusal')
-        if r[0]: yield _mk_delta_part('refusal', r[0]['refusal'])
+            if ready := append(d, PartType.tool_use, tc): yield ready
+        if d.refusal:
+            append(d, PartType.refusal, txt=d.refusal)
+            yield mk_part(PartType.refusal, text=d.refusal)
         if d.finish_reason: fin = d.finish_reason
         if d.usage: usg = d.usage
         deltas.append(d)
     parts = part_accum.get_merged()
-    tcs = [p for p in parts if isinstance(p, ToolUse)]
     api = api_registry[api_name] if api_name else None
     if api: usg = api.finalize_usage(usg, parts)
     if stop: fin = FinishReason.stop
-    fin = FinishReason.tool_calls if fin==FinishReason.stop and any(~L(tcs).attrgot('server')) else fin # recheck tool calls post collation
-    # tool calls and non-anthropic citations are yielded at the end
+    if fin==FinishReason.stop and any(isinstance(p, ToolUse) and not p.server for p in parts): fin = FinishReason.tool_calls
     yield Completion(model,
         message=Msg(role='assistant', content=parts, raw=api.collate_raw(deltas) if api else None, raw_api=api and api.raw_api),
         finish_reason=fin, usage=usg, api_name=api_name, vendor_name=vendor_name, raw={'deltas': deltas})

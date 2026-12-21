@@ -38,10 +38,7 @@ def norm_tool_call(item):
 
 def norm_tool_calls(resp):
     "Extract Responses API tool call items as normalized tool calls."
-    out = []
-    for item in resp.get('output', []):
-        if tc := norm_tool_call(item): out.append(tc)
-    return out
+    return [tc for item in resp.get('output', []) if (tc := norm_tool_call(item))]
 
 # %% #a199aab4
 def norm_usage(resp):
@@ -169,11 +166,10 @@ def denorm_tool(m:Msg): return [denorm_tool_result(p) for p in m.content if isin
 def denorm_assistant(m:Msg):
     "The output items as the API sent them, else the message's text and client tool calls as items"
     if m.raw and m.raw_api == 'openai': return m.raw
-    items = []
-    for p in rebuild_parts(m):
-        if isinstance(p, ToolUse): items.append(denorm_tool_use(p))
-        elif isinstance(p, Text): items.append(dict(type="message", role="assistant", content=[dict(type="output_text", text=p.text or '')]))
-    return items
+    def item(p):
+        if isinstance(p, ToolUse): return denorm_tool_use(p)
+        return dict(type="message", role="assistant", content=[dict(type="output_text", text=p.text or '')])
+    return [item(p) for p in rebuild_parts(m)]
 
 # %% #64883b99
 def denorm_msgs(msgs:list[Msg], proxy=False):

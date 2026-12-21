@@ -33,10 +33,7 @@ def norm_tool_call(b):
 
 def norm_tool_calls(resp, delta=False):
     "Extract Anthropic tool_use blocks as normalized tool calls."
-    out = []
-    for b in resp.get("content", []):
-        if tc:= norm_tool_call(b): out.append(tc)
-    return out
+    return [tc for b in resp.get('content', []) if (tc := norm_tool_call(b))]
 
 # %% #0a1e2a8e
 def norm_usage(resp):
@@ -78,25 +75,19 @@ def search_results(parts, blocks):
     return parts
 
 # %% #20d2e803
-def _ant_part_type(typ):
-    "Map Anthropic content block type to canonical PartType."
-    ant_parts_mapping = dict(text=PartType.text, thinking=PartType.thinking, redacted_thinking=PartType.thinking, tool_use=PartType.tool_use, server_tool_use=PartType.tool_use, mcp_tool_use=PartType.tool_use)
-    return ant_parts_mapping.get(typ, typ)
-
 def _url_cite(c): return dict(type='url_citation', url=c['url'], title=c.get('title', ''))
+
+def _norm_part(b):
+    typ = b.get('type', 'text')
+    if typ in ('thinking','redacted_thinking'): return Thinking(b.get("thinking", ""), raw=b)
+    if typ!='text': return norm_tool_call(b)
+    cites = [_url_cite(c) for c in b.get('citations') or [] if c.get('url')]
+    return Text(b.get("text", ""), citations=cites, raw=b)
 
 def norm_parts(resp):
     "Canonical parts of a response; a text block's web citations become `url_citation`s"
-    parts = []
-    for b in resp.get("content", []):
-        typ = _ant_part_type(b.get("type", "text"))
-        if   typ == PartType.thinking: parts.append(Thinking(b.get("thinking", ""), raw=b))
-        elif typ == PartType.tool_use:
-            if tc := norm_tool_call(b): parts.append(tc)
-        elif typ == PartType.text:
-            cites = [_url_cite(c) for c in b.get('citations') or [] if c.get('url')]
-            parts.append(Text(b.get("text", ""), citations=cites, raw=b))
-    return search_results(parts, resp.get("content", []))
+    blocks = resp.get('content', [])
+    return search_results([p for b in blocks if (p := _norm_part(b)) is not None], blocks)
 
 # %% #f24e52db
 def raw_msg(resp):
@@ -219,13 +210,11 @@ def denorm_msgs(msgs:list[Msg]):
 # %% #f762a6f2
 def denorm_tool_schs(tools):
     "Convert canonical tools to Anthropic format."
-    out = []
-    for t in tools:
-        fn = fn_schema(t)
-        if fn is None: out.append(t); continue
-        name, desc, params = fn
-        out.append(dict(name=name, description=desc, input_schema=params))
-    return out
+    def convert(t):
+        if (fn := fn_schema(t)) is None: return t
+        name,desc,params = fn
+        return dict(name=name, description=desc, input_schema=params)
+    return [convert(t) for t in tools]
 
 # %% #6118d7ea
 def denorm_tool_choice(v):

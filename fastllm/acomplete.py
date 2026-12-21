@@ -59,7 +59,7 @@ def resolve_model(model):
     resolved = model_aliases.get(name, name)
     return f'{vendor}/{resolved}' if vendor else resolved
 
-def _resolve_target(model, api_name=None, vendor_name=None):
+def _resolve_target(model, api_name, vendor_name):
     if not api_name and not vendor_name:
         v, m = split_vendor(model)
         if v in vendor_mapping: vendor_name, model = v, m
@@ -67,13 +67,10 @@ def _resolve_target(model, api_name=None, vendor_name=None):
     return model, api_name, vendor_name
 
 # %% #79075d95
-def _responses_proxy(model, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None):
+def _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url):
     "Return `(proxy_url, proxy_model, target_vendor)` when `FASTLLM_RESPONSES_URL` should handle the call, else `(None, model, vendor_name)`."
     if base_url or api_key or oauth_token or (api_name and api_name != 'openai'): return None, model, vendor_name
     if not (url := os.getenv('FASTLLM_RESPONSES_URL')): return None, model, vendor_name
-    if not vendor_name and not api_name:
-        v, m = split_vendor(model)
-        if v in vendor_mapping: vendor_name, model = v, m
     if vendor_name and vendor_name not in vendor_mapping: return None, model, vendor_name
     resolved = resolve_model(model)
     target = vendor_name or infer_api_name(resolved)
@@ -82,19 +79,13 @@ def _responses_proxy(model, vendor_name=None, api_name=None, api_key=None, oauth
     return url, proxy_model, target
 
 @flexicache()
-def _mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None,
-    timeout=httpx2.Timeout(connect=30, read=300, write=30, pool=10)):
+def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout):
     err_msg = f"please pass a valid one vendor: {', '.join(list(vendor_mapping))} or pass `api_name`,`base_url` and `api_key`"
-    if not vendor_name and not api_name and not base_url:
-        v, m = split_vendor(model)
-        if v in vendor_mapping: vendor_name, model = v, m
     if vendor_name:
-        override_base_url = base_url
-        try:
-            api_name, base_url, env_api_nm = vendor_mapping[vendor_name]
-            base_url = override_base_url or base_url
-            if not oauth_token: api_key = get_api_key(api_key, env_api_nm)
-        except KeyError: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
+        if vendor_name not in vendor_mapping: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
+        api_name, url, env_api_nm = vendor_mapping[vendor_name]
+        base_url = base_url or url
+        if not oauth_token: api_key = get_api_key(api_key, env_api_nm)
     elif base_url: vendor_name, api_name = 'custom', ifnone(api_name, 'openai_chat')
     elif (api_name:=infer_api_name(model)):  base_url, vendor_name = vendor_mapping[api_name][1], api_name
     else: raise ValueError(f"Model {model} can't be auto resolved, {err_msg}")
@@ -104,12 +95,19 @@ def _mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_
     cli = AsyncHttpCli(base_url, base_headers=hdrs, timeout=timeout)
     return cli, api_name, vendor_name
 
-def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None,
-    timeout=httpx2.Timeout(connect=30, read=300, write=30, pool=10)):
-    proxy_url, proxy_model, _ = _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url)
-    if proxy_url: return _mk_client(model=proxy_model, api_name='openai', base_url=proxy_url, xtra_hdrs=xtra_hdrs, timeout=timeout)
-    return _mk_client(model=model, vendor_name=vendor_name, api_name=api_name, api_key=api_key, oauth_token=oauth_token,
-        base_url=base_url, xtra_hdrs=xtra_hdrs, timeout=timeout)
+_timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
+
+def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout):
+    proxy, send_model, target = _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url)
+    if proxy: client = _mk_client(send_model, None, 'openai', None, None, proxy, xtra_hdrs, timeout)
+    else: client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)
+    return client,proxy,send_model,target
+
+def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout):
+    if not (vendor_name or api_name or base_url):
+        vendor,name = split_vendor(model)
+        if vendor in vendor_mapping: vendor_name,model = vendor,name
+    return _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)[0]
 
 # %% #df851a5c
 class ContextWindowExceededError(APIError): pass
@@ -157,12 +155,12 @@ async def _raise_if_done(e, n, retries, retry_delay, yielded=False):
     if yielded or not e.retryable or n == retries: raise e
     await asyncio.sleep(retry_delay*2**n)
 
-async def _retry_call(f, retries=2, retry_delay=0.5):
+async def _retry_call(f, retries, retry_delay):
     for n in range(retries+1):
         try: return await f()
         except APIError as e: await _raise_if_done(e, n, retries, retry_delay)
 
-async def _retry_stream(mk_gen, retries=2, retry_delay=0.5):
+async def _retry_stream(mk_gen, retries, retry_delay):
     for n in range(retries+1):
         yielded = False
         try:
@@ -179,18 +177,19 @@ def _limit_tool_text(text):
     scalar = isinstance(text, str)
     parts = [Text(text)] if scalar else text
     if not isinstance(parts, list): return text
-    size = sum(len(p.text.encode()) for p in parts if isinstance(p, Text) and isinstance(p.text, str))
-    if size <= _TOOL_TEXT_MAX: return text
-    cut,limited = size-_TOOL_TEXT_MAX,[]
-    for p in parts:
-        if isinstance(p, Text) and isinstance(p.text, str):
-            data = p.text.encode()
-            kept = data[min(cut, len(data)):].decode(errors='ignore')
-            cut = max(0, cut-len(data))
-            p = p.replace(text=type(p.text)(kept))
-        limited.append(p)
-    removed = size-sum(len(p.text.encode()) for p in limited if isinstance(p, Text) and isinstance(p.text, str))
-    at = next(i for i,p in enumerate(limited) if isinstance(p, Text) and p.text)
+    limited = parts.copy()
+    remaining,removed = _TOOL_TEXT_MAX,0
+    for i in reversed(range(len(parts))):
+        p = parts[i]
+        if not isinstance(p, Text) or not isinstance(p.text, str): continue
+        data = p.text.encode()
+        if len(data)>remaining:
+            kept = data[len(data)-remaining:].decode(errors='ignore')
+            removed += len(data)-len(kept.encode())
+            limited[i] = p.replace(text=type(p.text)(kept))
+        remaining = max(0, remaining-len(data))
+        if limited[i].text: at = i
+    if not removed: return text
     limited[at] = limited[at].replace(text=type(limited[at].text)(f'[{removed} bytes of output removed]\n'+limited[at].text))
     return limited[0].text if scalar else limited
 
@@ -225,12 +224,9 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
     else:
         auth = vendor_auth.get(vendor_name)
         if auth and not (api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
-        proxy_url, send_model, info_vendor = _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url)
-        if proxy_url:
-            cli, api_name, vendor_name = mk_client(model=send_model, api_name='openai', base_url=proxy_url)
-            kwargs['proxy'] = True
-        else: cli, api_name, vendor_name = mk_client(model=model, vendor_name=vendor_name, api_name=api_name,
-            api_key=api_key, oauth_token=oauth_token, base_url=base_url)
+        client,proxy_url,send_model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
+        cli,api_name,vendor_name = client
+        if proxy_url: kwargs['proxy'] = True
         info_vendor = info_vendor or vendor_name
     info_model = resolve_model(model) if proxy_url else model
     if (eff := defaults.reasoning_effort) and 'reasoning_effort' not in kwargs and effort_levels(get_model_info(info_model, info_vendor)):
