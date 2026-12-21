@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.94
+
+### New Features
+
+- Prepare provider options and continuation state on ResponseTurn ([#154](https://github.com/AnswerDotAI/fastllm/pull/154)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.93
 
 ### Bug Fixes
