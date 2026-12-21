@@ -22,6 +22,7 @@ from aidialog.msg_parts import (Msg, Part, Text, Thinking, ToolUse, ToolResult, 
     StopResponse, ToolResponse, display_list, hist2fmt, mk_result_fence, split_fence_msgs, extract_fence_call,
     trunc_str, Completion, mk_msg, mk_msgs, part_txt)
 from .acomplete import *
+from .acomplete import _resolve_target
 from .streaming import FenceToolStop, stop_sequences
 
 # %% #48c78e48
@@ -145,11 +146,7 @@ class AsyncChat:
         default_cbs=True          # Whether to include default callbacks
     ):
         "LiteLLM chat client."
-        if not vendor_name and not api_name and not (base_url and (api_key or oauth_token)):
-            v, model = split_vendor(model)
-            if v in vendor_mapping: vendor_name = v
-            elif v: api_name = v  # a registered transport api (e.g. claude_code)
-        self.model = model
+        if not (base_url and (api_key or oauth_token)): model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name)
         hist,tools = mk_msgs(hist),listify(tools)
         if ns is None and tools: ns = mk_ns(tools)
         elif ns is None: ns = globals()
@@ -194,7 +191,7 @@ def _usrtools(tcs): return L(tcs).filter(lambda o: not o.server) if tcs else Non
 
 # %% #06e898fd
 @patch
-def _prep_call(self:AsyncChat, search, max_tokens, kwargs, stream=False, think=None):
+def _prep_call(self:AsyncChat, search, max_tokens, kwargs, think=None):
     "Prepare model info, search, and provider kwargs for a completion call"
     model_info = get_model_info(self.model, self.vendor_name)
     if max_tokens is None: max_tokens = ifnone(model_info.get('max_output_tokens'), 32_000)
@@ -203,12 +200,8 @@ def _prep_call(self:AsyncChat, search, max_tokens, kwargs, stream=False, think=N
         kwargs['web_search_options']['search_context_size'] = effort[s]
         if self.vendor_name == 'codex': kwargs['web_search_options']['type'] = 'web_search'
     else: kwargs.pop('web_search_options', None)
-    if self.api_name:      kwargs['api_name'] = self.api_name
-    if self.vendor_name:   kwargs['vendor_name'] = self.vendor_name
-    if self.api_key:       kwargs['api_key'] = self.api_key
-    if self.oauth_token:   kwargs['oauth_token'] = self.oauth_token
-    if self.base_url:      kwargs['base_url'] = self.base_url
-    if self.endpoint:      kwargs['endpoint'] = self.endpoint
+    for k in ('api_name', 'vendor_name', 'api_key', 'oauth_token', 'base_url', 'endpoint'):
+        if v := getattr(self, k): kwargs[k] = v
     if self.extra_headers: kwargs['xtra_hdrs'] = self.extra_headers
     kwargs.setdefault('prompt_cache_key', self.prompt_cache_key)
     kwargs.update(effort_kwargs(self.model, think, self.vendor_name))
@@ -240,7 +233,7 @@ async def _call(self:AsyncChat, msg=None, step=1, search=None, tool_choice=None,
     "One model turn plus its tool round, recursing for the next; turn-constant options come from `turn_opts`"
     t = AttrDict(self.turn_opts)
     if step>t.max_steps+1: return
-    max_tokens = self._prep_call(search, t.max_tokens, kwargs, stream=t.stream, think=t.think)
+    max_tokens = self._prep_call(search, t.max_tokens, kwargs, think=t.think)
     self.turn_sysp, turn_msgs = self._prep_msg(msg)
     self.turn_msgs = turn_msgs[self._response_hist_idx:] if self.response_id else turn_msgs
     async for o in self._call_cbs('after_msgs'): yield o
@@ -279,14 +272,14 @@ async def _call(self:AsyncChat, msg=None, step=1, search=None, tool_choice=None,
         self.toolloop = True
 
     async for o in self._call_cbs('after_tool_calls'): yield o
-    if self.toolloop and step <= t.max_steps:
-        try:
-            async for result in self._call(self.prompt, step+1, search, tool_choice, **kwargs): yield result
-        except ContextWindowExceededError:
-            if tmsg is not None:
-                for p in tmsg.content:
-                    if len(p.text)>1000: p.text = _cwe_msg + trunc_str(p.text, mx=1000)
-            async for result in self._call(self.prompt, step+1, search, 'none', **kwargs): yield result
+    if not self.toolloop or step>t.max_steps: return
+    try:
+        async for result in self._call(self.prompt, step+1, search, tool_choice, **kwargs): yield result
+    except ContextWindowExceededError:
+        if tmsg is not None:
+            for p in tmsg.content:
+                if len(p.text)>1000: p.text = _cwe_msg + trunc_str(p.text, mx=1000)
+        async for result in self._call(self.prompt, step+1, search, 'none', **kwargs): yield result
 
 # %% #1361515a
 @patch

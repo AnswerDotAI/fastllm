@@ -184,7 +184,7 @@ def _total_usage(hops):
     if len(hops) > 1: res['continuation_usage'] = hops.copy()
     return res
 
-def _continuation_token(resp, previous=None):
+def _continuation_token(resp, previous):
     cand = nested_idx(resp, 'candidates', 0) or {}
     token = cand.get('continuationToken')
     if cand.get('finishReason') == 'CONTINUATION' and token != previous and not resp.get('promptFeedback'): return token
@@ -280,12 +280,8 @@ def denorm_tool(m:Msg):
 
 def denorm_msgs(msgs:list[Msg]):
     "Convert list of canonical Msgs to Gemini contents."
-    res = []
-    for m in msgs:
-        if   m.role == 'user':      res.append(denorm_user(m))
-        elif m.role == 'assistant': res.append(denorm_assistant(m))
-        elif m.role == 'tool':      res.append(denorm_tool(m))
-    return res
+    convert = dict(user=denorm_user, assistant=denorm_assistant, tool=denorm_tool)
+    return [convert[m.role](m) for m in msgs if m.role in convert]
 
 # %% #adb525db
 _valid_gemini_sch = {'type', 'format', 'title', 'description', 'nullable', 'default', 'items', 'minItems', 'maxItems', 'enum', 'properties',
@@ -349,34 +345,29 @@ def denorm_system(sp): return dict(parts=[{'text': sys_text(part_txt(sp))}])
 # %% #1b990cc9
 def denorm_user(m:Msg):
     "Convert canonical user Msg to Gemini user content."
-    parts = []
-    for p in m.content:
-        if   isinstance(p, Text):       parts.append({"text": p.text or ""})
-        elif isinstance(p, InputImage): parts.append(denorm_image(p))
-        elif isinstance(p, InputAudio): parts.append(denorm_audio(p))
-        elif isinstance(p, InputVideo): parts.append(denorm_video(p))
-        elif isinstance(p, InputFile):  parts.append(denorm_file(p))
-    return dict(role='user', parts=parts)
+    def part(p):
+        if isinstance(p, Text): return dict(text=p.text or '')
+        if isinstance(p, InputImage): return denorm_image(p)
+        if isinstance(p, InputAudio): return denorm_audio(p)
+        if isinstance(p, InputVideo): return denorm_video(p)
+        if isinstance(p, InputFile): return denorm_file(p)
+    return dict(role='user', parts=[val for p in m.content if (val := part(p)) is not None])
 
 # %% #edd87272
-def denorm_image(p):
-    if (b64:=data_url(p.text)): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
-    return {"fileData": {"mimeType": url_mime(p.text, "image/*"), "fileUri": p.text}}
+def _media(p, default):
+    if b64 := data_url(p.text): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
+    return {"fileData": {"mimeType": url_mime(p.text, default), "fileUri": p.text}}
+
+def denorm_image(p): return _media(p, 'image/*')
 
 # %% #a4222dc6
-def denorm_audio(p): 
-    if (b64:=data_url(p.text)): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
-    return {"fileData": {"mimeType": url_mime(p.text, "audio/*"), "fileUri": p.text}}
+def denorm_audio(p): return _media(p, 'audio/*')
 
 # %% #6b1720e0
-def denorm_video(p):
-    if (b64:=data_url(p.text)): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
-    return {"fileData": {"mimeType": url_mime(p.text, "video/mp4"), "fileUri": p.text}}
+def denorm_video(p): return _media(p, 'video/mp4')
 
 # %% #fc6bbdfc
-def denorm_file(p):
-    if (b64:=data_url(p.text)): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
-    return {"fileData": {"mimeType": url_mime(p.text, "application/pdf"), "fileUri": p.text}}
+def denorm_file(p): return _media(p, 'application/pdf')
 
 # %% #16df1073
 def denorm_tool_result(p:ToolResult):

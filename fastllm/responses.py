@@ -58,23 +58,16 @@ def response_input(inp):
     "Convert Responses input items to canonical messages and instructions."
     if isinstance(inp, str): return [Msg('user', [Text(inp)])], ''
     if not isinstance(inp, list): raise ResponsesError('input must be a string or array', param='input')
-    msgs,systems,pending_tools = [],[],[]
-    def flush_tools():
-        if pending_tools:
-            msgs.append(Msg('tool', pending_tools.copy()))
-            pending_tools.clear()
+    msgs,systems,tools = [],[],None
     for item in inp:
         typ = item.get('type')
         if 'raw_api' in item:
-            flush_tools()
             msgs.append(dict2msg(item))
         elif typ in ('message', 'easy_input_message') or 'role' in item:
-            flush_tools()
             role = item.get('role', 'user')
             if role in ('system', 'developer'): systems.append(_text_content(item.get('content', '')))
             else: msgs.append(Msg(role, _msg_parts(item.get('content', ''))))
         elif typ == 'function_call':
-            flush_tools()
             args = item.get('arguments') or {}
             if isinstance(args, str):
                 try: args = json.loads(args)
@@ -83,12 +76,16 @@ def response_input(inp):
             if msgs and msgs[-1].role == 'assistant': msgs[-1].content.append(call)
             else: msgs.append(Msg('assistant', [call]))
         elif typ == 'function_call_output':
+            if tools is None:
+                tools = Msg('tool', [])
+                msgs.append(tools)
             out = item.get('output', '')
-            pending_tools.append(ToolResult(id=item.get('call_id'), name=item.get('name', ''),
+            tools.content.append(ToolResult(id=item.get('call_id'), name=item.get('name', ''),
                 text=out if isinstance(out, str) else _msg_parts(out)))
+            continue
         elif typ == 'reasoning': continue
         else: raise ResponsesError(f'Unsupported input item type: {typ}', param='input')
-    flush_tools()
+        tools = None
     return msgs,'\n\n'.join(filter(None, systems))
 
 # %% #7154feb3
@@ -436,7 +433,6 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
             if stats is not None and extra: response['usage'].update(extra)
         name = 'response.incomplete' if response['status'] == 'incomplete' else 'response.completed'
         yield sse.event(name, response=response)
-    except asyncio.CancelledError: raise
     except ResponsesError as exc: yield sse.event('error', code=exc.code, message=str(exc), param=exc.param)
     except APIError as exc: yield sse.event('error', code=exc.code or 'provider_error', message=str(exc), param=None)
 

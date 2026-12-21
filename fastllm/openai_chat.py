@@ -122,39 +122,36 @@ def denorm_tool(m:Msg):
     "Convert canonical tool Msg to list of OpenAI Chat tool messages."
     return [denorm_tool_result(p) for p in m.content if isinstance(p, ToolResult)]
 
+def _tool_batch(batch):
+    media = []
+    for p in (p for m in batch for p in m.content if isinstance(p, ToolResult)):
+        reply = denorm_tool_result(p)
+        yield reply
+        if not isinstance(p.text, list) or not all(isinstance(q, Part) for q in p.text): continue
+        if parts := [q for q in p.text if not isinstance(q, Text)]:
+            media.extend([Text(f"Tool output {reply['tool_call_id']}:"), *parts])
+    if media: yield denorm_user(Msg('user', media))
+
 def denorm_msgs(msgs:list[Msg]):
     "Convert list of canonical Msgs to OpenAI Chat messages."
     res = []
-    for role, batch in iter_groupby(msgs, lambda m: m.role):
-        if role == 'tool':
-            parts = [p for m in batch for p in m.content if isinstance(p, ToolResult)]
-            tools = [denorm_tool_result(p) for p in parts]
-            res.extend(tools)
-            media = []
-            for p, t in zip(parts, tools):
-                if isinstance(p.text, list) and all(isinstance(q, Part) for q in p.text):
-                    ps = [q for q in p.text if not isinstance(q, Text)]
-                    if ps: media += [Text(f"Tool output {t['tool_call_id']}:")] + ps
-            if media: res.append(denorm_user(Msg('user', media)))
-        else:
-            for m in batch:
-                if role == 'user': res.append(denorm_user(m))
-                elif role == 'assistant': res.append(denorm_assistant(m))
+    for role,batch in iter_groupby(msgs, lambda m: m.role):
+        if role=='tool': res.extend(_tool_batch(batch))
+        elif role=='user': res.extend(map(denorm_user, batch))
+        elif role=='assistant': res.extend(map(denorm_assistant, batch))
     return res
 
 # %% #76f84455
 def denorm_tool_schs(tools):
     "Convert tools to OpenAI Chat format; already-nested dicts pass through unchanged."
-    out = []
-    for t in tools:
-        if isinstance(t, dict) and isinstance(t.get('function'), dict): out.append(t); continue
-        fn = fn_schema(t)
-        if fn is None: out.append(t); continue
-        name, desc, params = fn
+    def convert(t):
+        if isinstance(t, dict) and isinstance(t.get('function'), dict): return t
+        if (fn := fn_schema(t)) is None: return t
+        name,desc,params = fn
         f = dict(name=name, description=desc, parameters=params)
-        if isinstance(t, dict) and 'strict' in t: f['strict'] = t['strict']
-        out.append({'type':'function', 'function':f})
-    return out
+        if 'strict' in t: f['strict'] = t['strict']
+        return dict(type='function', function=f)
+    return [convert(t) for t in tools]
 
 # %% #659fdab9
 def denorm_tool_choice(v):
