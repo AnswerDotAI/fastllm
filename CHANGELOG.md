@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.93
+
+### Bug Fixes
+
+- Keep streamed tool calls distinct ([#153](https://github.com/AnswerDotAI/fastllm/pull/153)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.92
 
 ### New Features
