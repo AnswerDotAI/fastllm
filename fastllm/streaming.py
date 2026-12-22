@@ -53,21 +53,36 @@ class PartAccum(BasicRepr):
     def __eq__(self, o): return type(o) is type(self) and self.__dict__ == o.__dict__
     def __hash__(self): return hash(len(self.parts))
 
+    def _append_tool(self, index, tc):
+        p = self.parts.get(index)
+        args = tc.arguments
+        if args == {'_done': True}:
+            if not isinstance(p, ToolUse) or not isinstance(p.arguments, str): return
+            p.arguments = json.loads(p.arguments or '{}')
+            return p
+        if isinstance(args, dict) and '_delta' in args: args = args['_delta'] or ''
+        if p is None: self.parts[index] = p = tc.replace(arguments=args)
+        elif isinstance(args, str):
+            if not isinstance(p.arguments, str): return  # already yielded the completed call
+            p.arguments += args
+        else: p.arguments = args
+        if isinstance(args, str):
+            if not args.rstrip().endswith('}'): return
+            try: p.arguments = json.loads(p.arguments)
+            except json.JSONDecodeError: return
+        return p
+
     def append(self, typ, index, txt='', citations=None, **tc_kwargs):
-        'Create and accumulate same type sequential parts'
+        "Accumulate part fragments at an index."
+        if typ==PartType.tool_use: return self._append_tool(index, ToolUse(**tc_kwargs))
         p = self.parts.get(index)
         if p is None:
-            if typ==PartType.tool_use: p = ToolUse(**tc_kwargs)
-            elif typ==PartType.text:   p = Text(txt, citations=list(citations or []))
-            else:                      p = mk_part(typ, text=txt)
+            if typ==PartType.text: p = Text(txt, citations=list(citations or []))
+            else: p = mk_part(typ, text=txt)
             self.parts[index] = p
-        elif isinstance(p, ToolUse):
-            new_args = tc_kwargs.get('arguments', '')
-            if isinstance(new_args, str) and isinstance(p.arguments, str): p.arguments += new_args
-            else: p.arguments = new_args
         else:
             p.text += txt
-            if isinstance(p, Text): p.citations.extend(citations or [])  # anthropic citations have matching idx
+            if isinstance(p, Text): p.citations.extend(citations or [])
 
     def get_merged(self, with_tools=True):
         "A copy of the accumulated parts, runs of text/thinking merged and tool arguments parsed"
@@ -140,22 +155,9 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
             d = copy.copy(d)
             d.tool_calls = [tc] if tc else []
         idx,next_idx = index_fn(d, typ, last_typ, last_idx)
-        if tc and tc.arguments=={'_done': True}:
-            acc = part_accum.parts.get(idx)
-            if not isinstance(acc, ToolUse) or not isinstance(acc.arguments, str): return
-            acc.arguments = json.loads(acc.arguments or '{}')
-            return acc
-        last_typ,last_idx = typ,next_idx
-        if tc is None: return part_accum.append(typ, idx, **fields)
-
-        args = tc.arguments.get('_delta', tc.arguments)
-        part_accum.append(typ, idx, id=tc.id, name=tc.name, arguments=args, server=tc.server, text=tc.text, raw=tc.raw)
-        acc = part_accum.parts[idx]
-        if isinstance(args, str) and args.rstrip().endswith('}'):
-            try: acc.arguments = json.loads(acc.arguments)
-            except json.JSONDecodeError: return
-        elif not isinstance(args, dict) or '_delta' in tc.arguments: return
-        return acc
+        if tc is None or tc.arguments != {'_done': True}: last_typ,last_idx = typ,next_idx
+        if tc is not None: return part_accum._append_tool(idx, tc)
+        part_accum.append(typ, idx, **fields)
 
     stop = False
     async for d in it:

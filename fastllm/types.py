@@ -124,11 +124,12 @@ def mk_completion(resp, model, api_name, vendor_name):
     "Normalize an api response into Completion."
     resp = obj2dict(resp)
     api = api_registry[api_name]
-    tcs = api.norm_tool_calls(resp)
     parts = api.norm_parts(resp)
+    msg = Msg('assistant', parts, raw=api.raw_msg(resp), raw_api=api.raw_api)
     usg = api.finalize_usage(api.norm_usage(resp), parts)
-    return Completion(model=model, message=Msg(role="assistant", content=parts, raw=api.raw_msg(resp), raw_api=api.raw_api), finish_reason=api.norm_finish(resp, tcs),
-        usage=usg, api_name=api_name, vendor_name=vendor_name, raw=resp)
+    res = Completion(model, msg, usage=usg, api_name=api_name, vendor_name=vendor_name, raw=resp)
+    res.finish_reason = api.norm_finish(resp, res.tool_calls)
+    return res
 
 # %% #467b7630
 def rebuild_parts(m:Msg):

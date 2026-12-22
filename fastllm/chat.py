@@ -153,13 +153,12 @@ class AsyncChat:
         default_cbs=True          # Whether to include default callbacks
     ):
         "LiteLLM chat client."
-        if not (base_url and (api_key or oauth_token)): model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name)
+        model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
         hist,tools = mk_msgs(hist),listify(tools)
-        if ns is None and tools: ns = mk_ns(tools)
-        elif ns is None: ns = globals()
+        if ns is None: ns = mk_ns(tools) if tools else globals()
         self.tool_schemas = [lite_mk_func(t) for t in tools] if tools else None
         self.use = UsageStats()
-        self.response_id,self._response_hist_idx = None,0
+        self.response_id = None
         self._turn_start = 0    # index into `hist` where the current turn began, for `full`
         self.last_req_use = None  # usage of the latest request only; `use` accumulates across a turn's tool-call steps
         if prompt_cache_key is None: prompt_cache_key = secrets.token_hex(16)
@@ -198,7 +197,7 @@ def _usrtools(tcs): return L(tcs).filter(lambda o: not o.server) if tcs else Non
 
 # %% #06e898fd
 @patch
-def _prep_call(self:AsyncChat, search, max_tokens, kwargs, think=None):
+def _prep_call(self:AsyncChat, search=None, think=None, max_tokens=None, **kwargs):
     "Prepare model info, search, and provider kwargs for a completion call"
     model_info = get_model_info(self.model, self.vendor_name)
     if max_tokens is None: max_tokens = ifnone(model_info.get('max_output_tokens'), 32_000)
@@ -212,7 +211,8 @@ def _prep_call(self:AsyncChat, search, max_tokens, kwargs, think=None):
     if self.extra_headers: kwargs['xtra_hdrs'] = self.extra_headers
     kwargs.setdefault('prompt_cache_key', self.prompt_cache_key)
     kwargs.update(effort_kwargs(self.model, think, self.vendor_name, levels=effort_levels(model_info)))
-    return max_tokens
+    return dict(kwargs, max_tokens=int(max_tokens), tools=self.tool_schemas, previous_response_id=self.response_id,
+        cache_idxs=self.cache_idxs if self.cache else [], ttl=self.ttl)
 
 # %% #07951b77
 @patch
@@ -227,59 +227,80 @@ async def _alite_call_func(tc, tool_schemas, ns):
     return _mk_tool_result(await maybe_await(res))
 
 # %% #a049cf52
+def _short_results(msgs, tmsg):
+    "Shorten the latest tool results for one request without changing history or media."
+    mx = 1000
+    def shorten(p):
+        if isinstance(p.text, list):
+            return p.replace(text=[shorten(o) if isinstance(o, Text) else o for o in p.text], raw=None)
+        if not isinstance(p.text, str) or len(p.text)<=mx: return p
+        return p.replace(text=_cwe_msg + trunc_str(str(p.text), mx=mx), raw=None)
+    short = Msg(tmsg.role, [shorten(p) if isinstance(p, ToolResult) else p for p in tmsg.content])
+    return [short if m is tmsg else m for m in msgs]
+
+async def _attempt(msgs, model, opts):
+    "Yield any streamed parts followed by the final Completion."
+    res = await acomplete(msgs, model, **opts)
+    if opts['stream']:
+        async for o in res: yield o
+    else: yield res
+
+@patch
+async def _complete(self:AsyncChat, tmsg):
+    "Retry only a tool follow-up rejected before the first item."
+    attempt = _attempt(self.turn_msgs, self.model, self.turn_kwargs)
+    try: first = await anext(attempt)
+    except ContextWindowExceededError:
+        if tmsg is None: raise
+        self.turn_msgs = _short_results(self.turn_msgs, tmsg)
+        self.turn_kwargs.update(tool_choice='none', web_search_options=None)
+        attempt = _attempt(self.turn_msgs, self.model, self.turn_kwargs)
+    else: yield first
+    async for o in attempt: yield o
+
 @patch
 @delegates(acomplete)
-async def _call(self:AsyncChat, msg=None, step=1, search=None, tool_choice=None, **kwargs):
-    "One model turn plus its tool round, recursing for the next; turn-constant options come from `turn_opts`"
-    t = AttrDict(self.turn_opts)
-    if step>t.max_steps+1: return
-    max_tokens = self._prep_call(search, t.max_tokens, kwargs, think=t.think)
-    self.turn_sysp, turn_msgs = self._prep_msg(msg)
-    self.turn_msgs = turn_msgs[self._response_hist_idx:] if self.response_id else turn_msgs
-    async for o in self._call_cbs('after_msgs'): yield o
+async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwargs):
+    "Run the model and its tools until the turn ends."
+    t,offset,tmsg = self.turn_opts,0,None
+    for step in range(1, t.max_steps+2):
+        self.turn_sysp, turn_msgs = self._prep_msg(msg)
+        self.turn_msgs = turn_msgs[offset:] if self.response_id else turn_msgs
+        async for o in self._call_cbs('after_msgs'): yield o
 
-    self.turn_kwargs, self.stream = kwargs, t.stream
-    async for o in self._call_cbs('before_acomplete'): yield o
-    res = await acomplete(self.turn_msgs, self.model, system=self.turn_sysp, stream=t.stream, tools=self.tool_schemas,
-        tool_choice=tool_choice, max_tokens=int(max_tokens), temperature=None if t.think else ifnone(t.temp,self.temp),
-        previous_response_id=self.response_id if self.use_previous_response_id else None,
-        cache_idxs=self.cache_idxs if self.cache else [], ttl=self.ttl, **self.turn_kwargs)
-    if t.stream:
-        res = astream_with_complete(res, postproc=postproc)
-        async for chunk in res:
-            if isinstance(chunk, Thinking) and self.showthink: chunk.showthink = True
-            yield chunk
-        res = res.value
-    self.turn_res, self.turn_msg = res, contents(res)
-    self.hist.append(self.turn_msg)
-    if self.use_previous_response_id:
-        if res.response_id: self.response_id,self._response_hist_idx = res.response_id,len(self.hist)
-        elif res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
-        else: self.response_id,self._response_hist_idx = None,0
-    async for o in self._call_cbs('after_acomplete'): yield o
-    self._track(self.turn_res)
-    yield res
+        self.stream = t.stream
+        self.turn_kwargs = self._prep_call(search, t.think, t.max_tokens, system=self.turn_sysp, stream=t.stream,
+            tool_choice=tool_choice, temperature=None if t.think else ifnone(t.temp,self.temp), **kwargs)
+        async for o in self._call_cbs('before_acomplete'): yield o
+        async for res in self._complete(tmsg):
+            if isinstance(res, Completion): continue
+            if isinstance(res, Thinking) and self.showthink: res.showthink = True
+            yield postproc(res)
+        self.turn_res, self.turn_msg = res, contents(res)
+        self.hist.append(self.turn_msg)
+        if self.use_previous_response_id:
+            if res.response_id: self.response_id,offset = res.response_id,len(self.hist)
+            elif res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
+            else: self.response_id,offset = None,0
+        async for o in self._call_cbs('after_acomplete'): yield o
+        self._track(self.turn_res)
+        yield res
 
-    self.toolloop, self.prompt, tmsg = False, None, None
-    async for o in self._call_cbs('before_tool_calls'): yield o
-    if tcs := _usrtools(res.tool_calls):
-        tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, **self.tcdict)
-        tmsg = mk_tool_res_msg(tcs, tres)
-        for r in tmsg.content: yield r
-        self.hist.append(tmsg)
-        yield Refresh()
-        if step>=t.max_steps-1 or _has_stop(tmsg.content): self.prompt,tool_choice,search = mk_msg(t.final_prompt),'none',False
-        self.toolloop = True
+        self.toolloop, self.prompt, tmsg = False, None, None
+        if self.turn_kwargs.get('tool_choice')=='none': return
+        async for o in self._call_cbs('before_tool_calls'): yield o
+        if tcs := _usrtools(res.tool_calls):
+            tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, **self.tcdict)
+            tmsg = mk_tool_res_msg(tcs, tres)
+            for r in tmsg.content: yield r
+            self.hist.append(tmsg)
+            yield Refresh()
+            if step>=t.max_steps-1 or _has_stop(tmsg.content): self.prompt,tool_choice,search = mk_msg(t.final_prompt),'none',False
+            self.toolloop = True
 
-    async for o in self._call_cbs('after_tool_calls'): yield o
-    if not self.toolloop or step>t.max_steps: return
-    try:
-        async for result in self._call(self.prompt, step+1, search, tool_choice, **kwargs): yield result
-    except ContextWindowExceededError:
-        if tmsg is not None:
-            for p in tmsg.content:
-                if len(p.text)>1000: p.text = _cwe_msg + trunc_str(p.text, mx=1000)
-        async for result in self._call(self.prompt, step+1, search, 'none', **kwargs): yield result
+        async for o in self._call_cbs('after_tool_calls'): yield o
+        if not self.toolloop: return
+        msg = self.prompt
 
 # %% #1361515a
 @patch
@@ -301,12 +322,12 @@ async def __call__(
     tc_timeout=7200,   # Per-tool-call timeout in seconds
     **kwargs
 ):
-    self.response_id,self._response_hist_idx = None,0
+    self.response_id = None
     self.use = UsageStats()
     self._turn_start = len(self.hist)
-    self.turn_opts = dict(temp=temp, think=think, stream=stream, max_steps=max_steps, final_prompt=final_prompt,
+    self.turn_opts = AttrDict(temp=temp, think=think, stream=stream, max_steps=max_steps, final_prompt=final_prompt,
         max_tokens=max_tokens, n_workers=n_workers, pause=pause, tc_timeout=tc_timeout)
-    result_gen = self._call(msg, 1, search, tool_choice, **kwargs)
+    result_gen = self._call(msg, search, tool_choice, **kwargs)
     if stream or return_all: return result_gen
     async for res in result_gen: pass
     return res # normal chat behavior only return last msg

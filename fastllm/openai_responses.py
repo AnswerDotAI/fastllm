@@ -86,7 +86,7 @@ def norm_parts(resp):
                 elif ctyp == "refusal": parts.append(Refusal(c['refusal'], raw=c))
         elif typ == "reasoning":
             for s in item["summary"]: parts.append(Thinking(s['text'], raw=item))
-        elif typ == "function_call" or typ.endswith("_call"): parts.append(norm_tool_call(item))
+        elif tc := norm_tool_call(item): parts.append(tc)
     return search_hits(parts)
 
 # %% #2aaab962
@@ -110,15 +110,14 @@ def norm_sse_event(ev, **kwargs):
     "Normalize OpenAI Responses API stream event into Delta."
     ev = obj2dict(ev)
     typ = ev.get("type")
-    if typ == "response.output_text.delta":            return Delta(text=ev.get("delta"), raw=ev, **kwargs)
-    if typ == "response.reasoning_text.delta":         return Delta(thinking=ev.get("delta",""), raw=ev, **kwargs)
-    if typ == "response.reasoning_summary_text.delta": return Delta(thinking=ev.get("delta",""), raw=ev, **kwargs)
+    if typ == "response.output_text.delta": return Delta(text=ev.get("delta"), raw=ev, **kwargs)
+    if typ == "response.refusal.delta": return Delta(refusal=ev.get("delta"), raw=ev, **kwargs)
+    if typ in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
+        return Delta(thinking=ev.get("delta",""), raw=ev, **kwargs)
     if typ == "response.output_text.annotation.added": return Delta(citations=[ev.get("annotation")], raw=ev, **kwargs)
     if typ == "response.output_item.done":
-        item = ev.get("item", {})
-        itype = item.get("type", "")
-        if itype == "function_call" or itype.endswith("_call"): return Delta(tool_calls=[norm_tool_call(item)], raw=ev, **kwargs)
-        return Delta(raw=ev, **kwargs)
+        tc = norm_tool_call(ev.get("item", {}))
+        return Delta(tool_calls=listify(tc), raw=ev, **kwargs)
     if typ in ("response.completed", "response.incomplete"):
         resp = ev.get("response", {})
         return Delta(finish_reason=norm_finish(resp), usage=norm_usage(resp), raw=ev, **kwargs)
