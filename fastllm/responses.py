@@ -63,11 +63,14 @@ def _text_content(content):
 def response_input(inp):
     "Convert Responses input items to canonical messages and instructions."
     if isinstance(inp, str): return [Msg('user', [Text(inp)])], ''
-    msgs,systems,tools = [],[],None
+    msgs,systems = [],[]
+    def append(role, part):
+        # A provider replays raw messages verbatim and would lose any appended parts.
+        if not msgs or msgs[-1].role != role or msgs[-1].raw: msgs.append(Msg(role, []))
+        msgs[-1].content.append(part)
     for item in _input_items(inp):
         typ = item.get('type')
-        if 'raw_api' in item:
-            msgs.append(dict2msg(item))
+        if 'raw_api' in item: msgs.append(dict2msg(item))
         elif typ in ('message', 'easy_input_message') or 'role' in item:
             role = item.get('role', 'user')
             if role in ('system', 'developer'): systems.append(_text_content(item.get('content', '')))
@@ -77,20 +80,12 @@ def response_input(inp):
             if isinstance(args, str):
                 try: args = json.loads(args)
                 except json.JSONDecodeError: pass
-            call = ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=args)
-            if msgs and msgs[-1].role == 'assistant': msgs[-1].content.append(call)
-            else: msgs.append(Msg('assistant', [call]))
+            append('assistant', ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=args))
         elif typ == 'function_call_output':
-            if tools is None:
-                tools = Msg('tool', [])
-                msgs.append(tools)
             out = item.get('output', '')
-            tools.content.append(ToolResult(id=item.get('call_id'), name=item.get('name', ''),
+            append('tool', ToolResult(id=item.get('call_id'), name=item.get('name', ''),
                 text=out if isinstance(out, str) else _msg_parts(out)))
-            continue
-        elif typ == 'reasoning': continue
-        else: raise ResponsesError(f'Unsupported input item type: {typ}', param='input')
-        tools = None
+        elif typ != 'reasoning': raise ResponsesError(f'Unsupported input item type: {typ}', param='input')
     return msgs,'\n\n'.join(filter(None, systems))
 
 # %% #7154feb3
