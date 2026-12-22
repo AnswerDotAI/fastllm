@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.96
+
+### New Features
+
+- Infer vendor in `register_model_info`, reuse `effort_levels`, validate response input items, inline `_response_base`, use `save_iter` ([#156](https://github.com/AnswerDotAI/fastllm/issues/156))
+
+
 ## 0.0.95
 
 ### New Features
