@@ -36,10 +36,16 @@ class ResponsesError(Exception):
         store_attr()
 
 # %% #381110be
+def _input_items(items):
+    if not isinstance(items, list): raise ResponsesError('input must be a string or array', param='input')
+    for item in items:
+        if not isinstance(item, dict): raise ResponsesError('input items and content parts must be objects', param='input')
+        yield item
+
 def _msg_parts(content):
     if isinstance(content, str): return [Text(content)]
     parts = []
-    for o in content:
+    for o in _input_items(content):
         typ,cc = o.get('type'),o.get('cache_control')
         if typ in ('input_text', 'output_text', 'text'): parts.append(Text(o.get('text', ''), cache_control=cc))
         elif typ == 'input_image': parts.append(InputImage(o.get('image_url'), cache_control=cc))
@@ -52,14 +58,13 @@ def _msg_parts(content):
 # %% #21432ba9
 def _text_content(content):
     if isinstance(content, str): return content
-    return ''.join(o.get('text', '') for o in content if o.get('type') in ('input_text', 'output_text', 'text'))
+    return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in ('input_text', 'output_text', 'text'))
 
 def response_input(inp):
     "Convert Responses input items to canonical messages and instructions."
     if isinstance(inp, str): return [Msg('user', [Text(inp)])], ''
-    if not isinstance(inp, list): raise ResponsesError('input must be a string or array', param='input')
     msgs,systems,tools = [],[],None
-    for item in inp:
+    for item in _input_items(inp):
         typ = item.get('type')
         if 'raw_api' in item:
             msgs.append(dict2msg(item))
@@ -125,15 +130,6 @@ def response_usage(usage):
     result = dict(input_tokens=usage.prompt_tokens, output_tokens=usage.completion_tokens, total_tokens=usage.total_tokens)
     result['input_tokens_details'] = {'cached_tokens':usage.cached_tokens, 'cache_write_tokens':usage.cache_creation_tokens}
     result['output_tokens_details'] = {'reasoning_tokens':usage.reasoning_tokens}
-    return result
-
-# %% #71bc0e94
-def _response_base(rid, body, previous_response_id=None, created_at=None):
-    result = dict(id=rid, object='response', created_at=int(created_at or time.time()), instructions=body.get('instructions'), model=body['model'])
-    result.update(parallel_tool_calls=body.get('parallel_tool_calls', True), previous_response_id=previous_response_id,
-        reasoning=body.get('reasoning'), store=body.get('store', True), prompt_cache_key=body.get('prompt_cache_key'), temperature=body.get('temperature'))
-    result.update(text=body.get('text', {'format':{'type':'text'}}), tool_choice=body.get('tool_choice', 'auto'),
-        tools=body.get('tools', []), top_p=body.get('top_p'), metadata=body.get('metadata', {}))
     return result
 
 # %% #688ebc7c
@@ -263,9 +259,13 @@ def response_event(event_type, sequence_number, **kwargs):
 def pending_response(turn):
     "Build the initial in-progress Responses resource."
     previous_id = turn.previous.id if turn.previous else None
-    result = _response_base(turn.id, turn.body, previous_id, turn.created_at)
-    result.update(status='in_progress', error=None, incomplete_details=None, output=[], usage=None)
-    return result
+    body = turn.body
+    return dict(id=turn.id, object='response', created_at=turn.created_at, instructions=body.get('instructions'), model=body['model'],
+        parallel_tool_calls=body.get('parallel_tool_calls', True), previous_response_id=previous_id, reasoning=body.get('reasoning'),
+        store=body.get('store', True), prompt_cache_key=body['prompt_cache_key'], temperature=body.get('temperature'),
+        text=body.get('text', {'format':{'type':'text'}}), tool_choice=body.get('tool_choice', 'auto'),
+        tools=body.get('tools', []), top_p=body.get('top_p'), metadata=body.get('metadata', {}),
+        status='in_progress', error=None, incomplete_details=None, output=[], usage=None)
 
 # %% #096b3121
 class _ResponseStream(BasicRepr):

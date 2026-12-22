@@ -229,8 +229,9 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
         if proxy_url: kwargs['proxy'] = True
         info_vendor = info_vendor or vendor_name
     info_model = resolve_model(model) if proxy_url else model
-    if (eff := defaults.reasoning_effort) and 'reasoning_effort' not in kwargs and effort_levels(get_model_info(info_model, info_vendor)):
-        kwargs |= effort_kwargs(info_model, eff, info_vendor)
+    if 'reasoning_effort' not in kwargs and (eff := defaults.reasoning_effort) is not None:
+        if levels := effort_levels(get_model_info(info_model, info_vendor)):
+            kwargs |= effort_kwargs(info_model, eff, info_vendor, levels=levels)
     api = api_registry[api_name]
     if previous_response_id is not None:
         if not getattr(api, 'supports_previous_response_id', False):

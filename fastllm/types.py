@@ -207,9 +207,11 @@ def infer_api_name(model):
     if any(o in model for o in ('gpt','o3-','o4-')): return 'openai'
 
 # %% #2f0720c2
+def _vendor(model, vendor_name): return vendor_name if vendor_name is not None else infer_api_name(model)
+
 def get_model_meta(model, vendor_name=None, tfm=noop):
     "Look up cost metadata for `model` from litellm price map, using `vendor_name` prefix if needed."
-    vendor_name = ifnone(vendor_name, infer_api_name(model))
+    vendor_name = _vendor(model, vendor_name)
     mp, key = model_prices_meta(), ''
     if model in mp: key = model
     elif vendor_name=='gemini' and model.startswith('models/'): key = f"gemini/{model.removeprefix('models/')}"
@@ -256,13 +258,13 @@ def register_model_info(model, vendor_name=None, base=None, base_vendor_name=Non
     info.update(overrides)
     if isinstance(c := info.get('search_context_cost_per_query'), (int,float)):
         info['search_context_cost_per_query'] = {f'search_context_size_{s}':c for s in ('low','medium','high')}
-    model_info_registry[vendor_name, model] = info
+    model_info_registry[_vendor(model, vendor_name), model] = info
 
 _flag_mods = dict(supports_vision='image', supports_pdf_input='pdf', supports_audio_input='audio', supports_video_input='video')
 
 def get_model_info(mn, vendor_name=None):
     "Metadata for `mn`: its local registration, else LiteLLM's entry; `vendor_name` defaults to `infer_api_name(mn)`"
-    vendor_name = ifnone(vendor_name, infer_api_name(mn))
+    vendor_name = _vendor(mn, vendor_name)
     info = dict(model_info_registry.get((vendor_name, mn)) or get_model_meta(mn, vendor_name))
     if 'search_context_cost_per_query' in info: info['supports_web_search'] = True
     mods = [m for f,m in _flag_mods.items() if info.get(f)]
@@ -331,10 +333,11 @@ def resolve_effort(levels, effort):
 
 
 # %% #6713ebcd
-def effort_kwargs(model, effort, vendor_name):
-    "The `reasoning_effort` kwargs selecting `effort` on `model`"
+def effort_kwargs(model, effort, vendor_name, *, levels=None):
+    "Select `reasoning_effort` for `model`, reusing `effort_levels(info)` when supplied."
     if effort is None or effort == '': return {}
-    eff = resolve_effort(effort_levels(get_model_info(model, vendor_name)), effort)
+    if levels is None: levels = effort_levels(get_model_info(model, vendor_name))
+    eff = resolve_effort(levels, effort)
     if eff is None: return {}
     if 'opus-4-7' in model: return dict(reasoning_effort=dict(thinking={"type":"adaptive", "display":"summarized"}, output_config={"effort":eff}))
     if vendor_name == 'codex': return dict(reasoning_effort={'effort':eff, 'summary':'auto'})
