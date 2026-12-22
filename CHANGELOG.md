@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.97
+
+### Bug Fixes
+
+- Preserve tool calls during streaming and replay, and limit context retries ([#157](https://github.com/AnswerDotAI/fastllm/pull/157)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.96
 
 ### New Features
