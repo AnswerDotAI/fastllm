@@ -364,7 +364,13 @@ def denorm_image(p): return _media(p, 'image/*')
 def denorm_audio(p): return _media(p, 'audio/*')
 
 # %% #6b1720e0
-def denorm_video(p): return _media(p, 'video/mp4')
+def _secs(v): return v if v is None else f'{v}s'
+
+def denorm_video(p):
+    res = _media(p, 'video/mp4')
+    md = filter_values(dict(startOffset=_secs(p.start), endOffset=_secs(p.end), fps=p.fps), is_not(None))
+    if md: res['videoMetadata'] = md
+    return res
 
 # %% #fc6bbdfc
 def denorm_file(p): return _media(p, 'application/pdf')
