@@ -18,11 +18,11 @@ from itertools import groupby as iter_groupby
 from fasttransport.errors import api_error_from_event
 
 from .types import *
-from aidialog.msg_parts import (Part, PartType, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text,
+from aidialog.msg_parts import (Part, PartType, Completion, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text,
     InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, data_url, resp_part)
 from .streaming import *
 from .streaming import mk_acollect_stream
-from .openai_responses import norm_usage
+from .openai_responses import norm_usage, citation_links
 
 # %% #b4f0e4d0
 def norm_tool_calls(resp, delta=False):
@@ -49,7 +49,9 @@ def norm_parts(resp):
     msg = nested_idx(resp, 'choices', 0, 'message') or {}
     parts = []
     if thinking := msg.get('reasoning_content'): parts.append(Thinking(thinking))
-    if cts := msg.get('content'): parts.append(Text(cts, citations=msg.get('annotations',[])))
+    if cts := msg.get('content'):
+        cites = msg.get('annotations') or []
+        parts.append(Text(citation_links(cts, cites), citations=cites))
     if ref := msg.get('refusal'): parts.append(Refusal(ref))
     return parts + norm_tool_calls(resp)
 
@@ -65,11 +67,10 @@ def norm_sse_event(ev, **kwargs):
     ev = obj2dict(ev)
     fin = nested_idx(ev, 'choices', 0, 'finish_reason')
     tcs = norm_tool_calls(ev, delta=True)
-    if (dlt:=nested_idx(ev, 'choices', 0, 'delta')) is not None:
-        text, thinking, refusal = dlt.get('content'), dlt.get('reasoning_content'), dlt.get('refusal')
-    else: text, thinking, refusal = None,None,None
+    dlt = nested_idx(ev, 'choices', 0, 'delta') or {}
     if ev.get("error"): raise api_error_from_event(ev)
-    return Delta(text=text, thinking=thinking, refusal=refusal, tool_calls=tcs, finish_reason=fin, usage=norm_usage(ev), raw=ev, **kwargs)
+    return Delta(text=dlt.get('content'), thinking=dlt.get('reasoning_content'), refusal=dlt.get('refusal'), tool_calls=tcs,
+        citations=dlt.get('annotations'), finish_reason=fin, usage=norm_usage(ev), raw=ev, **kwargs)
 
 # %% #cfec45b4
 def delta_index_fn(d, typ, last_typ, last_idx):
@@ -89,6 +90,7 @@ def collate_raw(deltas):
         d = nested_idx(ev, 'choices', 0, 'delta') or {}
         for k in ('content', 'reasoning_content', 'refusal'):
             if d.get(k): msg[k] = (msg.get(k) or '') + d[k]
+        if annotations := d.get('annotations'): msg.setdefault('annotations', []).extend(annotations)
         for tc in d.get('tool_calls') or []:
             t = tcs.setdefault(tc['index'], dict(id=tc.get('id'), type='function', function=dict(name='', arguments='')))
             if tc.get('id'): t['id'] = tc['id']
@@ -102,7 +104,11 @@ def collate_raw(deltas):
 @delegates(mk_acollect_stream, but=['index_fn', 'api_name'])
 async def acollect_stream(resp, **kwargs):
     res = mk_acollect_stream(norm_and_yield(resp, norm_sse_event), index_fn=delta_index_fn, api_name='openai_chat', **kwargs)
-    async for o in res: yield o
+    async for o in res:
+        if isinstance(o, Completion):
+            for p in o.message.content:
+                if isinstance(p, Text) and p.citations: p.text = citation_links(p.text, p.citations)
+        yield o
 
 # %% #5a7129f1
 def denorm_tool_use(p:ToolUse):
