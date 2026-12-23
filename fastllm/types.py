@@ -11,11 +11,11 @@ __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_
            'terra', 'luna', 'gpt6s', 'flashlite', 'flash', 'helium', 'neon', 'carbon', 'gemini4s', 'gemini_models',
            'muse_contrib', 'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm',
            'dsflash', 'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing',
-           'effort_codes', 'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'APIRegistry',
-           'mk_completion', 'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64',
-           'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info', 'get_model_info',
-           'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model', 'find_models',
-           'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
+           'effort_codes', 'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'tool_finish',
+           'APIRegistry', 'mk_completion', 'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req',
+           'get_api_key', 'resize_b64', 'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info',
+           'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model',
+           'find_models', 'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
 
 # %% #b4d047fd
 import httpx2, base64, io
@@ -87,6 +87,11 @@ def _repr_markdown_(self: Completion):
 
 # %% #ce59e431
 FinishReason = str_enum('finish_reason', 'stop', 'tool_calls', 'length', 'content_filter')
+
+def tool_finish(reason, parts):
+    "A successful response with a pending client call ends with `tool_calls`."
+    if reason == FinishReason.stop and any(isinstance(p, ToolUse) and not p.server for p in listify(parts)): return FinishReason.tool_calls
+    return reason
 
 # %% #fc681c52
 class APIRegistry(dict):

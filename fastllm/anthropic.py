@@ -7,9 +7,9 @@ Docs: https://AnswerDotAI.github.io/fastllm/anthropic.md"""
 # %% auto #0
 __all__ = ['ant_tc_types', 'norm_tool_call', 'norm_tool_calls', 'norm_usage', 'finalize_usage', 'norm_finish', 'search_results',
            'norm_parts', 'raw_msg', 'norm_tr_parts', 'norm_sse_event', 'delta_index_fn', 'collate_raw',
-           'acollect_stream', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool', 'denorm_msgs', 'denorm_tool_schs',
-           'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search', 'denorm_system', 'denorm_user',
-           'denorm_image', 'denorm_file', 'denorm_tool_result', 'apply_cache_idxs', 'mk_payload', 'get_hdrs', 'cost']
+           'acollect_stream', 'denorm_user', 'denorm_tool_result', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool',
+           'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search',
+           'denorm_system', 'denorm_image', 'denorm_file', 'apply_cache_idxs', 'mk_payload', 'get_hdrs', 'cost']
 
 # %% #02afd3d7
 import json, copy
@@ -61,8 +61,7 @@ def norm_finish(resp, tcs=None):
     "Canonicalize finish_reason to OpenAI Chat values: stop, tool_calls, length, content_filter."
     reason = resp.get("stop_reason")
     mp = dict(end_turn=FinishReason.stop, tool_use=FinishReason.tool_calls, max_tokens=FinishReason.length)
-    r =  mp.get(reason, reason)
-    return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
+    return tool_finish(mp.get(reason, reason), tcs)
 
 # %% #9796be28
 def search_results(parts, blocks):
@@ -179,6 +178,32 @@ def _ant_cc(block, p):
 # %% #62e9a042
 def _sanid(id_str): return re.sub(r'[^a-zA-Z0-9_-]', '_', id_str or '')
 
+# %% #1b990cc9
+def denorm_user(m:Msg):
+    "Convert canonical user Msg to Anthropic user message."
+    parts = []
+    for p in m.content:
+        if   isinstance(p, Text):       parts.append(_ant_cc({"type":"text", "text":p.text or ''}, p))
+        elif isinstance(p, InputImage): parts.append(_ant_cc(denorm_image(p), p))
+        elif isinstance(p, InputAudio): raise ValueError("Anthropic does not support audio input")
+        elif isinstance(p, InputVideo): raise ValueError("Anthropic does not support video input")
+        elif isinstance(p, InputFile):  parts.append(_ant_cc(denorm_file(p), p))
+    return dict(role='user', content=parts)
+
+# %% #37b63cc2
+def denorm_tool_result(p:ToolResult):
+    "Convert canonical tool_result Part to Anthropic tool_result content block."
+    tid = _sanid(p.id or (p.raw or {}).get('call_id',''))
+    if isinstance(p.text, list):
+        blocks = []
+        for pp in p.text:
+            if   isinstance(pp, Text):       blocks.append({"type": "text", "text": pp.text or ""})
+            elif isinstance(pp, InputImage): blocks.append(denorm_image(pp, max_sz=2000))
+            elif isinstance(pp, InputFile):  blocks.append(denorm_file(pp))
+            else: raise ValueError(f"Anthropic tool_result does not support {pp.type}")
+        return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=blocks), p)
+    return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=tool_text(p.text)), p)
+
 # %% #6ec772cb
 def denorm_tool_use(p:ToolUse):
     "Convert canonical tool_use Part to Anthropic tool_use content block."
@@ -256,18 +281,6 @@ def denorm_system(sp):
     if isinstance(sp, Part): return [_ant_cc(dict(type='text', text=sp.text), sp)]
     else: return sp
 
-# %% #1b990cc9
-def denorm_user(m:Msg):
-    "Convert canonical user Msg to Anthropic user message."
-    parts = []
-    for p in m.content:
-        if   isinstance(p, Text):       parts.append(_ant_cc({"type":"text", "text":p.text or ''}, p))
-        elif isinstance(p, InputImage): parts.append(_ant_cc(denorm_image(p), p))
-        elif isinstance(p, InputAudio): raise ValueError("Anthropic does not support audio input")
-        elif isinstance(p, InputVideo): raise ValueError("Anthropic does not support video input")
-        elif isinstance(p, InputFile):  parts.append(_ant_cc(denorm_file(p), p))
-    return dict(role='user', content=parts)
-
 # %% #edd87272
 def denorm_image(p, max_sz=None):
     if (b64:=data_url(p.text)):
@@ -280,38 +293,23 @@ def denorm_file(p):
     if (b64:=data_url(p.text)): return {"type": "document", "source": dict(type="base64", media_type=b64[0], data=b64[1])}
     return {"type": "document", "source": {"type": "url", "url": p.text}}
 
-# %% #37b63cc2
-def denorm_tool_result(p:ToolResult):
-    "Convert canonical tool_result Part to Anthropic tool_result content block."
-    tid = _sanid(p.id or (p.raw or {}).get('call_id',''))
-    if isinstance(p.text, list):
-        blocks = []
-        for pp in p.text:
-            if   isinstance(pp, Text):       blocks.append({"type": "text", "text": pp.text or ""})
-            elif isinstance(pp, InputImage): blocks.append(denorm_image(pp, max_sz=2000))
-            elif isinstance(pp, InputFile):  blocks.append(denorm_file(pp))
-            else: raise ValueError(f"Anthropic tool_result does not support {pp.type}")
-        return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=blocks), p)
-    return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=tool_text(p.text)), p)
-
 # %% #e4eb8d3b
 def _add_cache_control(
     msg,     # Canonical Msg to mark
     ttl=None # Cache TTL: '5m' (default) or '1h'
 ):
-    "Set a cache breakpoint on the last `Text` or `ToolUse` part of `msg`"
-    cc = {"type": "ephemeral"} | ({"ttl": ttl} if ttl else {})
-    idxs = [i for i,p in enumerate(msg.content) if isinstance(p, (Text, ToolUse))]
-    if idxs: msg.content[idxs[-1]].cache_control = cc
+    "Return a message with a cache breakpoint on its last `Text` or `ToolUse`"
+    for i in reversed(range(len(msg.content))):
+        p = msg.content[i]
+        if not isinstance(p, (Text, ToolUse)): continue
+        cc = {"type": "ephemeral"} | ({"ttl": ttl} if ttl else {})
+        msg = copy.copy(msg)
+        msg.content = list(msg.content)
+        msg.content[i] = p.replace(cache_control=cc)
+        break
     return msg
 
 # %% #6bc52ef5
-def _copy_msg(m):
-    "A copy of `m` with copied parts, to mark without changing `m`"
-    m = copy.copy(m)
-    m.content = [copy.copy(p) for p in m.content]
-    return m
-
 def apply_cache_idxs(
     msgs,            # Canonical Msgs to mark
     cache_idxs=[-1], # Breakpoint idxs into `msgs` (tool-role msgs excluded); 0 is `sp` when given
@@ -323,13 +321,13 @@ def apply_cache_idxs(
     if sp:
         if 0 in cache_idxs:
             if isinstance(sp, str): sp = Text(sp)
-            sp = _add_cache_control(_copy_msg(sp if isinstance(sp, Msg) else Msg('', [sp])), ttl)
+            sp = _add_cache_control(sp if isinstance(sp, Msg) else Msg('', [sp]), ttl)
         cache_idxs = [o-1 if o>0 else o for o in cache_idxs if o]
     ms = [j for j,m in enumerate(msgs) if m.role != 'tool']
     for i in cache_idxs:
         try: j = ms[i]
         except IndexError: continue
-        msgs[j] = _add_cache_control(_copy_msg(msgs[j]), ttl)
+        msgs[j] = _add_cache_control(msgs[j], ttl)
     return msgs,sp
 
 # %% #587d4fe5

@@ -42,12 +42,13 @@ def _input_items(items):
         if not isinstance(item, dict): raise ResponsesError('input items and content parts must be objects', param='input')
         yield item
 
+_text_types = ('input_text', 'output_text', 'text')
 def _msg_parts(content):
     if isinstance(content, str): return [Text(content)]
     parts = []
     for o in _input_items(content):
         typ,cc = o.get('type'),o.get('cache_control')
-        if typ in ('input_text', 'output_text', 'text'): parts.append(Text(o.get('text', ''), cache_control=cc))
+        if typ in _text_types: parts.append(Text(o.get('text', ''), cache_control=cc))
         elif typ == 'input_image': parts.append(InputImage(o.get('image_url'), cache_control=cc))
         elif typ == 'input_video': parts.append(InputVideo(o.get('video_url'), cache_control=cc))
         elif typ == 'input_file': parts.append(InputFile(o.get('file_url') or o.get('file_data'), cache_control=cc))
@@ -58,7 +59,12 @@ def _msg_parts(content):
 # %% #21432ba9
 def _text_content(content):
     if isinstance(content, str): return content
-    return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in ('input_text', 'output_text', 'text'))
+    return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in _text_types)
+
+def _call_args(args):
+    if not isinstance(args, str) or not args: return args or {}
+    try: return json.loads(args)
+    except json.JSONDecodeError: return args
 
 def response_input(inp):
     "Convert Responses input items to canonical messages and instructions."
@@ -72,15 +78,11 @@ def response_input(inp):
         typ = item.get('type')
         if 'raw_api' in item: msgs.append(dict2msg(item))
         elif typ in ('message', 'easy_input_message') or 'role' in item:
-            role = item.get('role', 'user')
-            if role in ('system', 'developer'): systems.append(_text_content(item.get('content', '')))
-            else: msgs.append(Msg(role, _msg_parts(item.get('content', ''))))
+            role,content = item.get('role', 'user'),item.get('content', '')
+            if role in ('system', 'developer'): systems.append(_text_content(content))
+            else: msgs.append(Msg(role, _msg_parts(content)))
         elif typ == 'function_call':
-            args = item.get('arguments') or {}
-            if isinstance(args, str):
-                try: args = json.loads(args)
-                except json.JSONDecodeError: pass
-            append('assistant', ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=args))
+            append('assistant', ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=_call_args(item.get('arguments'))))
         elif typ == 'function_call_output':
             out = item.get('output', '')
             append('tool', ToolResult(id=item.get('call_id'), name=item.get('name', ''),
@@ -369,17 +371,30 @@ def part_events(self:_ResponseStream, part):
 
 # %% #c96550ce
 @patch
-async def end_step(self:_ResponseStream, calls):
-    "Run host tools and complete the server items. Continue only when the host has results and no calls need the client."
-    events,results,client = self.close_text(),[],False
+def close_parts(self:_ResponseStream, calls):
+    yield from self.close_thinking()
+    streamed = set(self.calls)
     for call in calls:
-        index,owner = self.calls[call.id]
-        if owner=='client':
-            client = True
-            continue
-        if owner=='host':
-            out = await call_func_async(call.name, call.arguments, ns=self.turn.server_tools, raise_on_err=False)
-            call = ToolResult(id=call.id, name=call.name, arguments=call.arguments, text=tool_text(out))
+        if call.id in streamed: streamed.remove(call.id)
+        else: yield from self.part_events(call)
+
+@patch
+async def end_step(self:_ResponseStream, calls):
+    "Run host tools concurrently and report results in call order. Continue only when the host has results and no calls need the client."
+    events,results,client = self.close_text(),[],False
+    pending = []
+    async with asyncio.TaskGroup() as group:
+        for call in calls:
+            index,owner = self.calls[call.id]
+            if owner=='client':
+                client = True
+                continue
+            task = None
+            if owner=='host': task = group.create_task(call_func_async(call.name, call.arguments, ns=self.turn.server_tools, raise_on_err=False))
+            pending.append((index,call,task))
+    for index,call,task in pending:
+        if task is not None:
+            call = ToolResult(id=call.id, name=call.name, arguments=call.arguments, text=tool_text(task.result()))
             results.append(call)
         item = dict(self.output[index], status='completed', output=call.text or '')
         if isinstance(call.text, MdStr): item['md'] = True
@@ -395,21 +410,18 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
     yield sse.event('response.created', response=response)
     try:
         while True:
-            async for part in (stream or await self.call(turn)):
+            comp = None
+            async for part in (stream if stream is not None else await self.call(turn)):
                 if isinstance(part, Completion): comp = part
-                elif isinstance(part, Status): continue
-                else:
+                elif not isinstance(part, Status):
                     for event in sse.part_events(part): yield event
-            for event in sse.close_thinking(): yield event
+            if comp is None: raise APIError('Provider stream ended without a completion')
             stream = None
             if comp.usage is None: stats = None
             elif stats is not None: stats += UsageStats.from_response(comp)
-            streamed = set(sse.calls)
-            for tc in comp.tool_calls:
-                if tc.id in streamed: streamed.remove(tc.id)
-                else:
-                    for event in sse.part_events(tc): yield event
-            events,results,again = await sse.end_step(comp.tool_calls)
+            calls = comp.tool_calls
+            for event in sse.close_parts(calls): yield event
+            events,results,again = await sse.end_step(calls)
             for event in events: yield event
             next_state = turn.state(comp, results)
             if not again: break
@@ -419,8 +431,7 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
         if finalize:
             extra = await finalize(next_state, stats)
             if stats is not None and extra: response['usage'].update(extra)
-        name = 'response.incomplete' if response['status'] == 'incomplete' else 'response.completed'
-        yield sse.event(name, response=response)
+        yield sse.event(f"response.{response['status']}", response=response)
     except ResponsesError as exc: yield sse.event('error', code=exc.code, message=str(exc), param=exc.param)
     except APIError as exc: yield sse.event('error', code=exc.code or 'provider_error', message=str(exc), param=None)
 
