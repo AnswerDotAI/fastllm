@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.99
+
+### New Features
+
+- Handle Anthropic refusal stop details in deltas and map refusals to text with `content_filter` reason in responses ([#159](https://github.com/AnswerDotAI/fastllm/issues/159))
+
+
 ## 0.0.98
 
 ### New Features
