@@ -234,7 +234,7 @@ def _short_results(msgs, tmsg):
         if isinstance(p.text, list):
             return p.replace(text=[shorten(o) if isinstance(o, Text) else o for o in p.text], raw=None)
         if not isinstance(p.text, str) or len(p.text)<=mx: return p
-        return p.replace(text=_cwe_msg + trunc_str(str(p.text), mx=mx), raw=None)
+        return p.replace(text=_cwe_msg + trunc_str(str(p.text), mx=mx-len(_cwe_msg), replace=None), raw=None)
     short = Msg(tmsg.role, [shorten(p) if isinstance(p, ToolResult) else p for p in tmsg.content])
     return [short if m is tmsg else m for m in msgs]
 
