@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.98
+
+### New Features
+
+- Link OpenAI citations in answers and limit tool results on context retries ([#158](https://github.com/AnswerDotAI/fastllm/pull/158)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.97
 
 ### Bug Fixes
