@@ -6,10 +6,10 @@ Docs: https://AnswerDotAI.github.io/fastllm/oai_responses.md"""
 
 # %% auto #0
 __all__ = ['api_ns', 'norm_tool_call', 'norm_tool_calls', 'norm_usage', 'norm_finish', 'citation_links', 'norm_parts', 'raw_msg',
-           'norm_sse_event', 'delta_index_fn', 'collate_raw', 'acollect_stream', 'denorm_tool_use', 'denorm_tool',
-           'denorm_assistant', 'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning',
-           'denorm_web_search', 'denorm_system', 'denorm_user', 'denorm_image', 'denorm_video', 'denorm_file',
-           'denorm_tool_result', 'mk_payload', 'get_hdrs', 'cost']
+           'norm_sse_event', 'delta_index_fn', 'collate_raw', 'acollect_stream', 'denorm_tool_use',
+           'denorm_tool_result', 'denorm_tool', 'denorm_user', 'denorm_assistant', 'denorm_msgs', 'denorm_tool_schs',
+           'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search', 'denorm_system', 'denorm_image',
+           'denorm_video', 'denorm_file', 'mk_payload', 'get_hdrs', 'cost']
 
 # %% #591f55b5
 import json
@@ -66,8 +66,7 @@ def norm_finish(resp, tcs=None):
     if reason == 'incomplete': reason = nested_idx(resp, 'incomplete_details', 'reason') or reason
     mp = dict(completed=FinishReason.stop, incomplete=FinishReason.length, max_output_tokens=FinishReason.length,
         content_filter=FinishReason.content_filter, failed=FinishReason.content_filter)
-    r =  mp.get(reason, reason)
-    return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
+    return tool_finish(mp.get(reason, reason), tcs)
 
 # %% #bbfb99b9
 def citation_links(text, annotations):
@@ -154,9 +153,13 @@ async def acollect_stream(resp, **kwargs):
         if isinstance(o, Completion):
             deltas = o.raw['deltas']
             final = deltas and deltas[-1].raw.get('response')
+            output = final and final.get('output')
             if final and 'messages' in final:
                 o.message.raw_api, o.message.raw = 'fastllm', final['messages']
-            if not stopped and final and final.get('output'): o.message.content = norm_parts(final)
+            elif output: o.message.raw = output
+            if not stopped and output:
+                o.message.content = norm_parts(final)
+                o.finish_reason = norm_finish(final, o.tool_calls)
             else:
                 for p in o.message.content:
                     if isinstance(p, Text) and p.citations: p.text = citation_links(p.text, p.citations)
@@ -170,8 +173,29 @@ def denorm_tool_use(p:ToolUse):
     "Convert canonical tool_use Part back to OpenAI Responses function_call item."
     return dict(type='function_call', call_id=_sanid(p.id), name=p.name, arguments=json.dumps(p.arguments))
 
+# %% #145b1c79
+def denorm_tool_result(m:ToolResult):
+    "Convert canonical tool result back to OpenAI Responses function_call_output item."
+    cid = _sanid(m.id or (m.raw or {}).get('call_id'))
+    if isinstance(m.text, list):
+        out = []
+        for p in m.text:
+            if not isinstance(p, (Text, InputImage, InputFile)): raise ValueError(f"OpenAI Responses tool_result does not support {p.type}")
+            out.append(resp_part(p))
+    else: out = tool_text(m.text)
+    return dict(type='function_call_output', call_id=cid, output=out)
+
 # %% #8f42adf7
 def denorm_tool(m:Msg): return [denorm_tool_result(p) for p in m.content if isinstance(p, ToolResult)]
+
+# %% #8c06da0c
+def denorm_user(m:Msg):
+    "Convert canonical user Msg to OpenAI Responses input message."
+    parts = []
+    for p in m.content:
+        if isinstance(p, InputAudio): raise ValueError("OpenAI Responses API does not support audio input")
+        if isinstance(p, (Text, InputImage, InputVideo, InputFile)): parts.append(resp_part(p))
+    return dict(type='message', role='user', content=parts)
 
 # %% #67c8de13
 def denorm_assistant(m:Msg):
@@ -230,18 +254,6 @@ def denorm_web_search(v):
 # %% #18346f93
 def denorm_system(sp): return dict(type='message', role='developer', content=[{'type': 'input_text', 'text': sys_text(part_txt(sp))}])
 
-# %% #8c06da0c
-def denorm_user(m:Msg):
-    "Convert canonical user Msg to OpenAI Responses input message."
-    parts = []
-    for p in m.content:
-        if   isinstance(p, Text):       parts.append({"type": "input_text", "text": p.text or ""})
-        elif isinstance(p, InputImage): parts.append(denorm_image(p))
-        elif isinstance(p, InputAudio): raise ValueError("OpenAI Responses API does not support audio input; Coming Soon.") 
-        elif isinstance(p, InputVideo): parts.append(denorm_video(p))
-        elif isinstance(p, InputFile):  parts.append(denorm_file(p))
-    return dict(type='message', role='user', content=parts)
-
 # %% #4ced282f
 def denorm_image(p): return resp_part(p)
 
@@ -250,20 +262,6 @@ def denorm_video(p): return resp_part(p)
 
 # %% #6e79a133
 def denorm_file(p): return resp_part(p)
-
-# %% #145b1c79
-def denorm_tool_result(m:ToolResult):
-    "Convert canonical tool result back to OpenAI Responses function_call_output item."
-    cid = _sanid(m.id or (m.raw or {}).get('call_id'))
-    if isinstance(m.text, list):
-        out = []
-        for p in m.text:
-            if   isinstance(p, Text):       out.append({"type": "input_text", "text": p.text or ""})
-            elif isinstance(p, InputImage): out.append(denorm_image(p))
-            elif isinstance(p, InputFile):  out.append(denorm_file(p))
-            else: raise ValueError(f"OpenAI Responses tool_result does not support {p.type}")
-        return dict(type='function_call_output', call_id=cid, output=out)
-    return dict(type='function_call_output', call_id=cid, output=tool_text(m.text))
 
 # %% #9b0f81a4
 @delegates(payload_kwargs)

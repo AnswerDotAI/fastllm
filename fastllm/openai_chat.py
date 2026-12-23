@@ -6,9 +6,9 @@ Docs: https://AnswerDotAI.github.io/fastllm/oai_chat.md"""
 
 # %% auto #0
 __all__ = ['api_ns', 'norm_tool_calls', 'norm_finish', 'norm_parts', 'raw_msg', 'norm_sse_event', 'delta_index_fn', 'collate_raw',
-           'acollect_stream', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool', 'denorm_msgs', 'denorm_tool_schs',
-           'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search', 'denorm_system', 'denorm_user',
-           'denorm_image', 'denorm_audio', 'denorm_file', 'denorm_tool_result', 'mk_payload', 'get_hdrs', 'cost']
+           'acollect_stream', 'denorm_user', 'denorm_tool_result', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool',
+           'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search',
+           'denorm_system', 'denorm_image', 'denorm_audio', 'denorm_file', 'mk_payload', 'get_hdrs', 'cost']
 
 # %% #493e3606
 import json
@@ -41,7 +41,7 @@ def norm_tool_calls(resp, delta=False):
 def norm_finish(resp, tcs=None):
     "Canonicalize finish_reason to OpenAI Chat values: stop, tool_calls, length, content_filter."
     r = nested_idx(resp, 'choices', 0, 'finish_reason')
-    return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
+    return tool_finish(r, tcs)
 
 # %% #5abf90bb
 def norm_parts(resp):
@@ -109,6 +109,25 @@ async def acollect_stream(resp, **kwargs):
             for p in o.message.content:
                 if isinstance(p, Text) and p.citations: p.text = citation_links(p.text, p.citations)
         yield o
+
+# %% #13654225
+def denorm_user(m:Msg):
+    "Convert canonical user Msg to OpenAI Chat user message."
+    parts = []
+    for p in m.content:
+        if   isinstance(p, Text):       parts.append({"type": "text", "text": p.text or ""})
+        elif isinstance(p, InputImage): parts.append(denorm_image(p))
+        elif isinstance(p, InputAudio): parts.append(denorm_audio(p))
+        elif isinstance(p, InputVideo): raise ValueError("OpenAI Chat API does not support video input")
+        elif isinstance(p, InputFile):  parts.append(denorm_file(p))
+        else: raise ValueError(f"OpenAI Chat user input does not support {p.type}")
+    if len(parts) == 1 and parts[0].get('type') == 'text': return dict(role='user', content=parts[0]['text'])
+    return dict(role='user', content=parts)
+
+# %% #0e9751c8
+def denorm_tool_result(p:ToolResult):
+    "Convert canonical tool_result Part to OpenAI Chat tool message."
+    return dict(role='tool', tool_call_id=p.id or (p.raw or {}).get('call_id', ''), content=tool_text(p.text))
 
 # %% #5a7129f1
 def denorm_tool_use(p:ToolUse):
@@ -180,20 +199,6 @@ def denorm_system(sp, msgs):
     msgs.insert(0, dict(role='system', content=sys_text(part_txt(sp))))
     return msgs
 
-# %% #13654225
-def denorm_user(m:Msg):
-    "Convert canonical user Msg to OpenAI Chat user message."
-    parts = []
-    for p in m.content:
-        if   isinstance(p, Text):       parts.append({"type": "text", "text": p.text or ""})
-        elif isinstance(p, InputImage): parts.append(denorm_image(p))
-        elif isinstance(p, InputAudio): parts.append(denorm_audio(p))
-        elif isinstance(p, InputVideo): raise ValueError("OpenAI Chat API does not support video input")
-        elif isinstance(p, InputFile):  parts.append(denorm_file(p))
-        else: raise ValueError(f"OpenAI Chat user input does not support {p.type}")
-    if len(parts) == 1 and parts[0].get('type') == 'text': return dict(role='user', content=parts[0]['text'])
-    return dict(role='user', content=parts)
-
 # %% #82f3615b
 def denorm_image(p): return {"type": "image_url", "image_url": {"url": p.text}}
 
@@ -209,11 +214,6 @@ def denorm_file(p):
     if not data_url(p.text): raise ValueError("OpenAI Chat file input requires a base64 data URL, not URLs")
     part = resp_part(p)
     return dict(type='file', file={k:part[k] for k in ('file_data', 'filename')})
-
-# %% #0e9751c8
-def denorm_tool_result(p:ToolResult):
-    "Convert canonical tool_result Part to OpenAI Chat tool message."
-    return dict(role='tool', tool_call_id=p.id or (p.raw or {}).get('call_id', ''), content=tool_text(p.text))
 
 # %% #d2f55686
 @delegates(payload_kwargs)

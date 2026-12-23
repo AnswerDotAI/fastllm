@@ -6,15 +6,14 @@ Docs: https://AnswerDotAI.github.io/fastllm/gemini.md"""
 
 # %% auto #0
 __all__ = ['api_ns', 'endpoint', 'grounding', 'norm_tool_calls', 'norm_usage', 'norm_finish', 'norm_parts', 'raw_msg',
-           'norm_sse_event', 'delta_index_fn', 'collate_raw', 'request', 'acollect_stream', 'denorm_tool_use',
-           'denorm_assistant', 'denorm_tool', 'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice',
-           'denorm_reasoning', 'denorm_web_search', 'denorm_system', 'denorm_user', 'denorm_image', 'denorm_audio',
-           'denorm_video', 'denorm_file', 'denorm_tool_result', 'mk_payload', 'get_hdrs', 'cost']
+           'norm_sse_event', 'delta_index_fn', 'collate_raw', 'request', 'acollect_stream', 'denorm_user',
+           'denorm_tool_result', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool', 'denorm_msgs',
+           'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search', 'denorm_system',
+           'denorm_image', 'denorm_audio', 'denorm_video', 'denorm_file', 'mk_payload', 'get_hdrs', 'cost']
 
 # %% #02afd3d7
 import html, secrets
 from copy import deepcopy
-from collections import Counter
 from fastcore.utils import *
 from fastcore.meta import *
 from fasttransport.errors import APIError, api_error_from_event
@@ -31,16 +30,24 @@ def endpoint(model, stream):
     return f'v1beta/{model}:{"streamGenerateContent" if stream else "generateContent"}', ({'alt': 'sse'} if stream else None)
 
 # %% #f1eb32f3
+def _candidate(resp): return nested_idx(resp, 'candidates', 0) or {}
+def _parts(cand): return nested_idx(cand, 'content', 'parts') or []
+
 def _url_cite(c): return dict(type='url_citation', url=c['web']['uri'], title=c['web'].get('title', ''))
 
-def grounding(cand):
-    "The `url_citation`s and the `google_search` call a candidate's `groundingMetadata` or `toolCall` parts describe, or `([], None)` without either; the call's `text` lists the sources and the Google Search suggestion links"
+def _search_queries(cand):
+    "None for no search, an empty list when the provider omitted the queries."
     gm = cand.get('groundingMetadata') or {}
-    tcs = [p['toolCall'] for p in nested_idx(cand, 'content', 'parts') or [] if 'toolCall' in p]
-    if not gm and not tcs: return [], None
+    if qs := gm.get('webSearchQueries'): return qs
+    tcs = [p['toolCall'] for p in _parts(cand) if 'toolCall' in p]
+    if gm or tcs: return [q for tc in tcs for q in (tc.get('args') or {}).get('queries', [])]
+
+def grounding(cand):
+    "Build `url_citation`s and a `google_search` call from `groundingMetadata` or `toolCall` parts, or return `([], None)` without either. The call's `text` lists sources and search suggestions."
+    if (queries := _search_queries(cand)) is None: return [], None
+    gm = cand.get('groundingMetadata') or {}
     cites = [_url_cite(c) for c in gm.get('groundingChunks', []) if nested_idx(c, 'web', 'uri')]
     chips = re.findall(r'<a class="chip" href="([^"]+)">([^<]*)</a>', nested_idx(gm, 'searchEntryPoint', 'renderedContent') or '')
-    queries = gm.get('webSearchQueries') or [q for tc in tcs for q in (tc.get('args') or {}).get('queries', [])]
     lines = [f"{c['title']}: {c['url']}" for c in cites] + [f"Search suggestion: [{html.unescape(t)}]({html.unescape(u)})" for u,t in chips]
     call = ToolUse(id='google_search', name='google_search', arguments=dict(queries=queries), server=True, text=MdStr('\n'.join(lines)))
     return cites, call
@@ -73,37 +80,39 @@ def _fn_calls(parts, seen=None): return [_fn_call(p) for p in _dedupe_fc_ids(par
 
 def norm_tool_calls(resp):
     "Tool calls of a response: the `google_search` call its grounding describes, then its `functionCall` parts"
-    cand = nested_idx(resp, 'candidates', 0) or {}
+    cand = _candidate(resp)
     _,call = grounding(cand)
-    return ([call] if call else []) + _fn_calls(nested_idx(cand, 'content', 'parts') or [])
+    return ([call] if call else []) + _fn_calls(_parts(cand))
 
 # %% #90504163
+def _usage_metadata(resp):
+    "Return one request's raw usage with inferred tool counts. Preserve reported counts and leave the original response untouched."
+    if not (usg := resp.get('usageMetadata')): return {}
+    cand = _candidate(resp)
+    stu = dict(usg.get('server_tool_use') or {})
+    if n := sum('executableCode' in p for p in _parts(cand)): stu.setdefault('code_execution', n)
+    if (qs := _search_queries(cand)) is not None: stu.setdefault('google_search', len(qs) or 1)
+    return usg | dict(server_tool_use=stu) if stu else usg
+
 def norm_usage(resp):
     "Normalize Gemini usageMetadata shape."
-    if not (usg:=resp.get("usageMetadata")): return None
+    if not (usg := _usage_metadata(resp)): return None
     pt = int(usg.get("promptTokenCount", 0) or 0)
     ct = int(usg.get("candidatesTokenCount", 0) or 0)
     tt = int(usg.get("totalTokenCount", pt + ct) or (pt + ct))
     cached = int(usg.get("cachedContentTokenCount", 0) or 0)
     reasoning = int(usg.get("thoughtsTokenCount", 0) or 0)
-    parts = nested_idx(resp, 'candidates', 0, 'content', 'parts') or []
-    cand = nested_idx(resp, 'candidates', 0) or {}
-    stu = dict(usg.get('server_tool_use') or {})
-    if any("executableCode" in p for p in parts): stu.setdefault('code_execution', sum(1 for p in parts if "executableCode" in p))
-    if call := grounding(cand)[1]: stu.setdefault('google_search', len(call.arguments['queries'] or [1]))
-    if stu: usg['server_tool_use'] = stu
     return Usage(prompt_tokens=pt, completion_tokens=ct, total_tokens=tt,
-        cached_tokens=cached, reasoning_tokens=reasoning, search_queries=stu.get('google_search', 0), raw=usg)
+        cached_tokens=cached, reasoning_tokens=reasoning, search_queries=(usg.get('server_tool_use') or {}).get('google_search', 0), raw=usg)
 
 # %% #7a8b1f8f
 def norm_finish(resp, tcs=None):
     "Canonicalize finish_reason to OpenAI Chat values: stop, tool_calls, length, content_filter."
-    reason = nested_idx(resp, 'candidates', 0, 'finishReason')
+    reason = _candidate(resp).get('finishReason')
     if reason is not None: reason = reason.lower()
     mp = dict(stop=FinishReason.stop, max_tokens=FinishReason.length, continuation=FinishReason.length,
         safety=FinishReason.content_filter, blocklist=FinishReason.content_filter)
-    r =  mp.get(reason, reason)
-    return FinishReason.tool_calls if r==FinishReason.stop and any(~L(tcs).attrgot('server')) else r 
+    return tool_finish(mp.get(reason, reason), tcs)
 
 # %% #81c2ce3f
 def _gem_part_type(p):
@@ -115,10 +124,10 @@ def _gem_part_type(p):
 
 def norm_parts(resp):
     "Normalize Gemini generateContent response; a search's `toolCall` and `toolResponse` parts give way to the call `grounding` builds"
-    c0 = nested_idx(resp, 'candidates', 0) or {}
+    c0 = _candidate(resp)
     cites,call = grounding(c0)
     parts = [call] if call else []
-    for p in _dedupe_fc_ids(nested_idx(c0, 'content', 'parts') or []):
+    for p in _dedupe_fc_ids(_parts(c0)):
         if 'toolCall' in p or 'toolResponse' in p: continue
         typ = _gem_part_type(p)
         if typ == PartType.tool_use:      parts.append(_fn_call(p))
@@ -131,15 +140,15 @@ def norm_parts(resp):
 # %% #3acc9538
 def raw_msg(resp):
     "The model content as the API sent it"
-    return nested_idx(resp, 'candidates', 0, 'content')
+    return _candidate(resp).get('content')
 
 # %% #9a5024ee
 def norm_sse_event(ev, seen=None, **kwargs):
     "Normalize Gemini stream event into Delta."
     ev = obj2dict(ev)
-    cand = nested_idx(ev, 'candidates', 0) or {}
+    cand = _candidate(ev)
     finish_reason = norm_finish(ev)
-    parts = nested_idx(cand, 'content', 'parts') or []
+    parts = _parts(cand)
     thinking = "".join(p.get("text","") for p in parts if p.get("thought") and "text" in p)
     txt = "".join(p.get("text","") for p in parts if not p.get("thought") and "text" in p)
     cites,call = grounding(cand) if 'groundingMetadata' in cand else ([], None)  # a search is reported once its grounding arrives
@@ -159,7 +168,7 @@ def collate_raw(deltas):
     parts,start = [],0
     for ev in L(deltas).attrgot('raw'):
         if ev.get('_continuation_start'): start = len(parts)
-        for p in nested_idx(ev, 'candidates', 0, 'content', 'parts') or []:
+        for p in _parts(_candidate(ev)):
             last = parts[-1] if len(parts) > start else None
             if 'text' in p and last and 'text' in last and last.get('thought') == p.get('thought') and 'thoughtSignature' not in last:
                 last['text'] += p['text']
@@ -184,29 +193,40 @@ def _total_usage(hops):
     if len(hops) > 1: res['continuation_usage'] = hops.copy()
     return res
 
-def _continuation_token(resp, previous):
-    cand = nested_idx(resp, 'candidates', 0) or {}
+def _continuation_body(resp, body):
+    "Resume the original request with a new token. Stop if Gemini repeats the token or reports prompt feedback."
+    cand = _candidate(resp)
+    if cand.get('finishReason') != 'CONTINUATION' or resp.get('promptFeedback'): return
     token = cand.get('continuationToken')
-    if cand.get('finishReason') == 'CONTINUATION' and token != previous and not resp.get('promptFeedback'): return token
+    if token and token != body.get('continuationToken'): return body | dict(continuationToken=token)
 
-def _merge_response(prev, cur):
+def _offset_grounding(grounding, part_offset, chunk_offset):
+    "Copy the citations and shift their part and source indices past the preceding responses."
+    grounding = deepcopy(grounding)
+    for support in grounding.get('groundingSupports', []):
+        if 'groundingChunkIndices' in support:
+            support['groundingChunkIndices'] = [i + chunk_offset for i in support['groundingChunkIndices']]
+        if (seg := support.get('segment')) is not None: seg['partIndex'] = seg.get('partIndex', 0) + part_offset
+    return grounding
+
+def _merge_response(prev, cur, *, usage_only=False):
+    "Join successive responses. During streaming, `usage_only` keeps tool evidence for billing without accumulating the answer again."
     res = prev | cur
     if not (prev.get('candidates') or cur.get('candidates')): return res
-    a = nested_idx(prev, 'candidates', 0) or {}
-    b = deepcopy(nested_idx(cur, 'candidates', 0) or {})
-    ap,bp = nested_idx(a, 'content', 'parts') or [], nested_idx(b, 'content', 'parts') or []
-    ag,bg = a.get('groundingMetadata') or {}, b.get('groundingMetadata') or {}
-    for support in bg.get('groundingSupports', []):
-        if 'groundingChunkIndices' in support:
-            support['groundingChunkIndices'] = [i + len(ag.get('groundingChunks', [])) for i in support['groundingChunkIndices']]
-        if (seg := support.get('segment')) is not None: seg['partIndex'] = seg.get('partIndex', 0) + len(ap)
-    cand = a | b
-    if a.get('content') or b.get('content'):
-        cand['content'] = (a.get('content') or {}) | (b.get('content') or {}) | dict(parts=ap + bp)
-    if ag or bg: cand['groundingMetadata'] = _merge_metadata(ag, bg)
-    if b.get('finishReason'):
+    old,new = _candidate(prev),_candidate(cur)
+    old_content,content = old.get('content') or {}, new.get('content') or {}
+    old_parts,parts = old_content.get('parts') or [], content.get('parts') or []
+    old_ground,ground = old.get('groundingMetadata') or {}, new.get('groundingMetadata') or {}
+    if usage_only:
+        parts = [p for p in parts if 'toolCall' in p or 'executableCode' in p]
+        if ground: ground = dict(webSearchQueries=ground.get('webSearchQueries') or [])
+    elif ground: ground = _offset_grounding(ground, len(old_parts), len(old_ground.get('groundingChunks') or []))
+    cand = old | new
+    if old_content or content: cand['content'] = old_content | content | dict(parts=old_parts + parts)
+    if old_ground or ground: cand['groundingMetadata'] = _merge_metadata(old_ground, ground)
+    if new.get('finishReason'):
         for k in ('continuationToken', 'finishMessage'):
-            if k not in b: cand.pop(k, None)
+            if k not in new: cand.pop(k, None)
     res['candidates'] = [cand]
     return res
 
@@ -217,35 +237,33 @@ class _GeminiStream:
         self.stopped = self.continued = False
 
     async def __aiter__(self):
-        hops,token = [],self.body.get('continuationToken')
+        hops,body = [],self.body
         while True:
-            hop,usg = {},None
-            resp = await self.call(self.body | dict(continuationToken=token) if token else self.body)
-            async for ev in resp:
+            hop,usage,next_body = {},{},None
+            async for ev in await self.call(body):
                 ev,first = obj2dict(ev),not hop
-                hop = _merge_response(hop, ev)
-                usg = norm_usage(hop | dict(usageMetadata=dict(hop.get('usageMetadata') or {})))
-                out = ev | dict(usageMetadata=_total_usage(hops + [usg.raw if usg else {}]), _continuation_start=first)
-                if not self.stopped and _continuation_token(hop, token):
-                    out = out | dict(candidates=[dict(c, finishReason=None) for c in out.get('candidates', [])])
+                hop = _merge_response(hop, ev, usage_only=True)
+                usage = _usage_metadata(hop)
+                out = ev | dict(usageMetadata=_total_usage(hops + [usage]), _continuation_start=first)
+                next_body = _continuation_body(hop, body)
+                if next_body and not self.stopped:
+                    out['candidates'] = [dict(c, finishReason=None) for c in ev.get('candidates', [])]
                 yield out
-            if usg: hops.append(usg.raw)
-            token = None if self.stopped else _continuation_token(hop, token)
-            if not token: return
-            self.continued = True
+            if self.stopped or not next_body: return
+            if usage: hops.append(usage)
+            body,self.continued = next_body,True
 
 async def request(call, body, stream=False):
     "Send a Gemini generation, resuming only at explicit continuation boundaries."
     if stream: return _GeminiStream(call, body)
-    res,hops,token = {},[],body.get('continuationToken')
-    while True:
-        resp = obj2dict(await call(body | dict(continuationToken=token) if token else body))
-        if usg := norm_usage(resp): hops.append(usg.raw)
+    res,hops = {},[]
+    while body is not None:
+        resp = obj2dict(await call(body))
+        if usage := _usage_metadata(resp): hops.append(usage)
         res = _merge_response(res, resp)
-        token = _continuation_token(resp, token)
-        if not token:
-            if hops: res['usageMetadata'] = _total_usage(hops)
-            return res
+        body = _continuation_body(resp, body)
+    if hops: res['usageMetadata'] = _total_usage(hops)
+    return res
 
 # %% #328af4d5
 @delegates(mk_acollect_stream, but=['index_fn', 'api_name'])
@@ -258,6 +276,33 @@ async def acollect_stream(resp, **kwargs):
     except APIError as e:
         if isinstance(resp, _GeminiStream) and resp.continued: e.retryable = False  # never replay a completed segment
         raise
+
+# %% #1b990cc9
+def denorm_user(m:Msg):
+    "Convert canonical user Msg to Gemini user content."
+    def part(p):
+        if isinstance(p, Text): return dict(text=p.text or '')
+        if isinstance(p, InputImage): return denorm_image(p)
+        if isinstance(p, InputAudio): return denorm_audio(p)
+        if isinstance(p, InputVideo): return denorm_video(p)
+        if isinstance(p, InputFile): return denorm_file(p)
+    return dict(role='user', parts=[val for p in m.content if (val := part(p)) is not None])
+
+# %% #16df1073
+def denorm_tool_result(p:ToolResult):
+    "Convert canonical tool_result Part to Gemini functionResponse part."
+    fr = dict(name=p.name or '', response={"content": "" if isinstance(p.text, list) else tool_text(p.text)})
+    if p.id: fr['id'] = p.id
+    if isinstance(p.text, list):
+        texts, parts = [], []
+        for pp in p.text:
+            if   isinstance(pp, Text):       texts.append(pp.text or "")
+            elif isinstance(pp, InputImage): parts.append(denorm_image(pp))
+            elif isinstance(pp, InputFile):  parts.append(denorm_file(pp))
+            else: raise ValueError(f"Gemini tool_result does not support {pp.type}")
+        fr['response']['content'] = '\n'.join(texts)
+        if parts: fr['parts'] = parts
+    return dict(functionResponse=fr)
 
 # %% #58d0cb74
 def denorm_tool_use(p:ToolUse):
@@ -342,17 +387,6 @@ def denorm_web_search(v): return {"googleSearch": {}}
 # %% #6b485275
 def denorm_system(sp): return dict(parts=[{'text': sys_text(part_txt(sp))}])
 
-# %% #1b990cc9
-def denorm_user(m:Msg):
-    "Convert canonical user Msg to Gemini user content."
-    def part(p):
-        if isinstance(p, Text): return dict(text=p.text or '')
-        if isinstance(p, InputImage): return denorm_image(p)
-        if isinstance(p, InputAudio): return denorm_audio(p)
-        if isinstance(p, InputVideo): return denorm_video(p)
-        if isinstance(p, InputFile): return denorm_file(p)
-    return dict(role='user', parts=[val for p in m.content if (val := part(p)) is not None])
-
 # %% #edd87272
 def _media(p, default):
     if b64 := data_url(p.text): return {"inlineData": {"mimeType": b64[0], "data": b64[1]}}
@@ -368,22 +402,6 @@ def denorm_video(p): return _media(p, 'video/mp4')
 
 # %% #fc6bbdfc
 def denorm_file(p): return _media(p, 'application/pdf')
-
-# %% #16df1073
-def denorm_tool_result(p:ToolResult):
-    "Convert canonical tool_result Part to Gemini functionResponse part."
-    fr = dict(name=p.name or '', response={"content": "" if isinstance(p.text, list) else tool_text(p.text)})
-    if p.id: fr['id'] = p.id
-    if isinstance(p.text, list):
-        texts, parts = [], []
-        for pp in p.text:
-            if   isinstance(pp, Text):       texts.append(pp.text or "")
-            elif isinstance(pp, InputImage): parts.append(denorm_image(pp))
-            elif isinstance(pp, InputFile):  parts.append(denorm_file(pp))
-            else: raise ValueError(f"Gemini tool_result does not support {pp.type}")
-        fr['response']['content'] = '\n'.join(texts)
-        if parts: fr['parts'] = parts
-    return dict(functionResponse=fr)
 
 # %% #587d4fe5
 @delegates(payload_kwargs)

@@ -263,7 +263,10 @@ async def _complete(self:AsyncChat, tmsg):
 async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwargs):
     "Run the model and its tools until the turn ends."
     t,offset,tmsg = self.turn_opts,0,None
-    for step in range(1, t.max_steps+2):
+    for step in range(t.max_steps+1):
+        if step==t.max_steps or (tmsg and _has_stop(tmsg.content)):
+            tool_choice,search = 'none',False
+            if step: msg = mk_msg(t.final_prompt)
         self.turn_sysp, turn_msgs = self._prep_msg(msg)
         self.turn_msgs = turn_msgs[offset:] if self.response_id else turn_msgs
         async for o in self._call_cbs('after_msgs'): yield o
@@ -295,7 +298,6 @@ async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwarg
             for r in tmsg.content: yield r
             self.hist.append(tmsg)
             yield Refresh()
-            if step>=t.max_steps-1 or _has_stop(tmsg.content): self.prompt,tool_choice,search = mk_msg(t.final_prompt),'none',False
             self.toolloop = True
 
         async for o in self._call_cbs('after_tool_calls'): yield o
@@ -312,8 +314,8 @@ async def __call__(
     think=None,        # Thinking effort: l/m/h/x, or the full names
     search=None,       # Override search set on chat initialization (l,m,h)
     stream=False,      # Stream results
-    max_steps=2,       # Maximum number of tool calls
-    final_prompt=_final_prompt, # Final prompt when tool calls have ran out
+    max_steps=2,       # Maximum tool rounds before the final answer, including fenced code
+    final_prompt=_final_prompt, # Prompt after the last tool round
     return_all=False,  # Returns all intermediate ModelResponses if not streaming and has tool calls
     tool_choice=None,  # Force ('required'/a tool name) or disable ('none') tool use
     max_tokens=None,   # Response token limit (default: the model's maximum)
@@ -434,6 +436,7 @@ class FenceToolCallback(ChatCallback):
         if False: yield
 
     async def before_acomplete(self):
+        if self.turn_kwargs.get('tool_choice')=='none': return
         if langs := _active_fence_langs(self.tool_schemas):
             if not any(isinstance(s, FenceToolStop) for s in self.turn_kwargs.get('stop_callables', [])):
                 self.chat.turn_kwargs['stop_callables'] = self.turn_kwargs.get('stop_callables', []) + [FenceToolStop(langs)]

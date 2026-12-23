@@ -183,7 +183,6 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
     api = api_registry[api_name] if api_name else None
     if api: usg = api.finalize_usage(usg, parts)
     if stop: fin = FinishReason.stop
-    if fin==FinishReason.stop and any(isinstance(p, ToolUse) and not p.server for p in parts): fin = FinishReason.tool_calls
     yield Completion(model,
         message=Msg(role='assistant', content=parts, raw=api.collate_raw(deltas) if api else None, raw_api=api and api.raw_api),
-        finish_reason=fin, usage=usg, api_name=api_name, vendor_name=vendor_name, raw={'deltas': deltas})
+        finish_reason=tool_finish(fin, parts), usage=usg, api_name=api_name, vendor_name=vendor_name, raw={'deltas': deltas})

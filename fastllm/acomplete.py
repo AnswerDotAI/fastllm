@@ -67,27 +67,16 @@ def _resolve_target(model, api_name, vendor_name, base_url=None, api_key=None, o
     return model, api_name, vendor_name
 
 # %% #79075d95
-def _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url):
-    "Return `(proxy_url, proxy_model, target_vendor)` when `FASTLLM_RESPONSES_URL` should handle the call, else `(None, model, vendor_name)`."
-    if base_url or api_key or oauth_token or (api_name and api_name != 'openai'): return None, model, vendor_name
-    if not (url := os.getenv('FASTLLM_RESPONSES_URL')): return None, model, vendor_name
-    if vendor_name and vendor_name not in vendor_mapping: return None, model, vendor_name
-    resolved = resolve_model(model)
-    target = vendor_name or infer_api_name(resolved)
-    if target in vendor_mapping and os.getenv(vendor_mapping[target][2]): return None, model, vendor_name
-    proxy_model = f'{target}/{resolved}' if target and not resolved.startswith(f'{target}/') else resolved
-    return url, proxy_model, target
-
 @flexicache()
 def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout):
-    err_msg = f"please pass a valid one vendor: {', '.join(list(vendor_mapping))} or pass `api_name`,`base_url` and `api_key`"
+    err_msg = f"pass a vendor ({', '.join(vendor_mapping)}) or `api_name`, `base_url` and `api_key`"
+    if not (vendor_name or base_url): vendor_name = api_name or infer_api_name(model)
     if vendor_name:
         if vendor_name not in vendor_mapping: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
         api_name, url, env_api_nm = vendor_mapping[vendor_name]
         base_url = base_url or url
         if not oauth_token: api_key = get_api_key(api_key, env_api_nm)
     elif base_url: vendor_name, api_name = 'custom', ifnone(api_name, 'openai_chat')
-    elif (api_name:=infer_api_name(model)):  base_url, vendor_name = vendor_mapping[api_name][1], api_name
     else: raise ValueError(f"Model {model} can't be auto resolved, {err_msg}")
     api = api_registry[api_name]
     auth_hdrs = api.get_hdrs(api_key, oauth_token) if (api_key or oauth_token or vendor_name != 'custom') else {}
@@ -98,15 +87,21 @@ def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtr
 _timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
 
 def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout):
-    proxy, send_model, target = _responses_proxy(model, vendor_name, api_name, api_key, oauth_token, base_url)
-    if proxy: client = _mk_client(send_model, None, 'openai', None, None, proxy, xtra_hdrs, timeout)
-    else: client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)
-    return client,proxy,send_model,target
+    "Return `(client, proxy_url, model, target_vendor)`. Calls through `FASTLLM_RESPONSES_URL` use the resolved model name. Direct calls return `(client, None, model, vendor_name)`."
+    def direct():
+        client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)
+        return client,None,model,vendor_name
+    if base_url or api_key or oauth_token or (api_name and api_name != 'openai'): return direct()
+    if not (url := os.getenv('FASTLLM_RESPONSES_URL')): return direct()
+    if vendor_name and vendor_name not in vendor_mapping: return direct()
+    resolved = resolve_model(model)
+    target = vendor_name or infer_api_name(resolved)
+    if target in vendor_mapping and os.getenv(vendor_mapping[target][2]): return direct()
+    client = _mk_client(resolved, None, 'openai', None, None, url, xtra_hdrs, timeout)
+    return client,url,resolved,target
 
 def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout):
-    if not (vendor_name or api_name or base_url):
-        vendor,name = split_vendor(model)
-        if vendor in vendor_mapping: vendor_name,model = vendor,name
+    if not base_url: model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name)
     return _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)[0]
 
 # %% #df851a5c
@@ -172,49 +167,46 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
     "Unified completion across different APIs."
     if api_key and oauth_token: raise ValueError('Pass `api_key` or `oauth_token`, not both: a request has one identity')
     model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
-    own = api_name is not None and api_name in api_registry and not hasattr(api_registry[api_name], 'endpoint')
-    proxy_url, send_model, info_vendor = None, model, vendor_name
-    if own:
-        vendor_name = info_vendor = ifnone(vendor_name, api_name)  # an own-transport api: no HTTP client to build
-        if oauth_token: kwargs['oauth_token'] = oauth_token  # its `mk_payload` applies the user's token itself
+    if api_name is not None and api_name in api_registry and not hasattr(api_registry[api_name], 'endpoint'):
+        cli,send_model,req_stream = None,model,True  # the plugin streams directly from the payload
+        vendor_name = info_vendor = ifnone(vendor_name, api_name)
+        if oauth_token: kwargs['oauth_token'] = oauth_token
     else:
         auth = vendor_auth.get(vendor_name)
         if auth and not (api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
-        client,proxy_url,send_model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
+        client,proxy,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
         cli,api_name,vendor_name = client
-        if proxy_url: kwargs['proxy'] = True
+        send_model,req_stream = model,stream or bool(proxy) or vendor_name == 'codex'
+        if proxy:
+            kwargs['proxy'] = True
+            if info_vendor and not model.startswith(f'{info_vendor}/'): send_model = f'{info_vendor}/{model}'
         info_vendor = info_vendor or vendor_name
-    info_model = resolve_model(model) if proxy_url else model
     if 'reasoning_effort' not in kwargs and (eff := defaults.reasoning_effort) is not None:
-        if levels := effort_levels(get_model_info(info_model, info_vendor)):
-            kwargs |= effort_kwargs(info_model, eff, info_vendor, levels=levels)
+        if levels := effort_levels(get_model_info(model, info_vendor)): kwargs |= effort_kwargs(model, eff, info_vendor, levels=levels)
     api = api_registry[api_name]
     if previous_response_id is not None:
         if not getattr(api, 'supports_previous_response_id', False):
             raise ValueError('previous_response_id is not supported by this transport')
         kwargs['previous_response_id'] = previous_response_id
-    req_stream = stream or own or bool(proxy_url) or vendor_name == 'codex'
     body = build_payload(msgs, send_model, api_name=api_name, vendor_name=vendor_name, stream=req_stream, **kwargs) | ifnone(xtra_body, {})
-    if not own:
+    if cli is not None:
         headers = xtra_hdrs or {}
         if hk := vendor_hdrs.get(vendor_name): headers = hk(body, headers)
         ep = endpoint or api.endpoint
         path,params = ep(send_model, req_stream) if callable(ep) else (ep, None)
-    if defaults.debug_mode: _debug_print(send_model, api_name, vendor_name, body, None if own else cli._url(path))
-    async def _call(body=body):
-        async def send(): return await provider_req(cli, path, body, params=params, stream=req_stream, headers=headers)
-        return await send() if req_stream else await errors.retry_model_call(send, retries, retry_delay)
-    async def _request():
-        if req := getattr(api, 'request', None): return await req(_call, body, stream=req_stream)
-        return await _call()
+        async def request(body=body):
+            send = partial(provider_req, cli, path, body, params=params, stream=req_stream, headers=headers)
+            return await send() if req_stream else await errors.retry_model_call(send, retries, retry_delay)
+        if hook := getattr(api, 'request', None): request = partial(hook, request, body, stream=req_stream)
+
+    if defaults.debug_mode: _debug_print(send_model, api_name, vendor_name, body, None if cli is None else cli._url(path))
+    if not req_stream: return mk_completion(await request(), model=model, api_name=api_name, vendor_name=info_vendor)
+
     async def _mk_gen():
-        resp = body if own else await _request()  # an own-transport api's collector makes its request from the payload
-        async for o in api.acollect_stream(resp, model=info_model, vendor_name=info_vendor, stop_callables=stop_callables): yield o
-    if req_stream:
-        result = errors.retry_model_stream(_mk_gen, retries, retry_delay)
-        if stream: return result
-        async for completion in result: pass  # streaming-only backends: drain for the completion
-        return completion
-    resp = await _request()
-    return mk_completion(resp, model=info_model, api_name=api_name, vendor_name=info_vendor)
+        resp = body if cli is None else await request()
+        async for o in api.acollect_stream(resp, model=model, vendor_name=info_vendor, stop_callables=stop_callables): yield o
+    result = errors.retry_model_stream(_mk_gen, retries, retry_delay)
+    if stream: return result
+    async for completion in result: pass  # streaming-only backends: drain for the completion
+    return completion
 
