@@ -25,7 +25,7 @@ from fasttransport.errors import APIError
 from .acomplete import acomplete
 from .types import UsageStats
 from .streaming import Status
-from aidialog.msg_parts import (Msg, Text, Thinking, ToolUse, ToolResult, InputImage, InputVideo, InputFile,
+from aidialog.msg_parts import (Msg, Text, Refusal, Thinking, ToolUse, ToolResult, InputImage, InputVideo, InputFile,
     Completion, MdStr, tool_text, msg2dict, dict2msg, mk_part)
 
 # %% #f904c16f
@@ -128,7 +128,7 @@ def response_usage(usage):
     return result
 
 # %% #688ebc7c
-_incomplete = dict(length='max_output_tokens', content_filter='content_filter')
+_incomplete = dict(length='max_output_tokens', content_filter='content_filter', refusal='content_filter')
 
 def _finish_response(result, output, finish_reason, stats):
     reason = _incomplete.get(finish_reason)
@@ -362,6 +362,7 @@ def close_thinking(self:_ResponseStream):
 def part_events(self:_ResponseStream, part):
     if isinstance(part, Thinking): return self.thinking_events(part)
     events = self.close_thinking()
+    if isinstance(part, Refusal): part = Text(part.text)
     if isinstance(part, Text): events += self.text_events(part)
     elif isinstance(part, ToolUse): events += self.close_text() + self.tool_events(part)
     return events

@@ -131,8 +131,12 @@ def norm_sse_event(ev, **kwargs):
     elif typ == "content_block_stop":
         tcs = [ToolUse(id=str(ev.get("index", "")), name="", arguments={"_done": True})]
     elif typ == "message_delta":
-        fin = norm_finish(ev.get('delta'))
-        return Delta(finish_reason=fin, usage=norm_usage(ev), raw=ev, **kwargs)
+        d = ev['delta']
+        details = d.get('stop_details') or {}
+        refusal = None
+        if d.get('stop_reason')=='refusal':
+            refusal = ': '.join(filter(None, [details.get('category'), details.get('explanation')])) or 'Request refused.'
+        return Delta(refusal=refusal, finish_reason=norm_finish(d), usage=norm_usage(ev), raw=ev, **kwargs)
     elif typ == "error": raise api_error_from_event(ev)
     return Delta(text=text, thinking=thinking, tool_calls=tcs, citations=citations, raw=ev, **kwargs)
 
