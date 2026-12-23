@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.100
+
+### New Features
+
+- Run Responses host tools concurrently and count chat limits in tool rounds ([#160](https://github.com/AnswerDotAI/fastllm/pull/160)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.99
 
 ### New Features
