@@ -117,7 +117,6 @@ def response_id(self:Completion):
 # %% #7cd48aa5
 def norm_sse_event(ev, **kwargs):
     "Normalize OpenAI Responses API stream event into Delta."
-    ev = obj2dict(ev)
     typ = ev.get("type")
     if typ == "response.output_text.delta": return Delta(text=ev.get("delta"), raw=ev, **kwargs)
     if typ == "response.refusal.delta": return Delta(refusal=ev.get("delta"), raw=ev, **kwargs)

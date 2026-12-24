@@ -145,7 +145,8 @@ def raw_msg(resp):
 # %% #9a5024ee
 def norm_sse_event(ev, seen=None, **kwargs):
     "Normalize Gemini stream event into Delta."
-    ev = obj2dict(ev)
+    # Gemini call-ID repair updates replay parts in place. Don't change the incoming chunk.
+    if any('functionCall' in p for p in _parts(_candidate(ev))): ev = deepcopy(ev)
     cand = _candidate(ev)
     finish_reason = norm_finish(ev)
     parts = _parts(cand)
@@ -241,7 +242,7 @@ class _GeminiStream:
         while True:
             hop,usage,next_body = {},{},None
             async for ev in await self.call(body):
-                ev,first = obj2dict(ev),not hop
+                first = not hop
                 hop = _merge_response(hop, ev, usage_only=True)
                 usage = _usage_metadata(hop)
                 out = ev | dict(usageMetadata=_total_usage(hops + [usage]), _continuation_start=first)

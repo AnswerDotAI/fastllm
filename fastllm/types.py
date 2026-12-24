@@ -165,14 +165,14 @@ async def provider_req(
     stream=False, # Return an async generator of SSE events instead of the decoded response?
     headers=None, # Extra headers for this request
 ):
-    "POST `body` to `path` on `cli`: the decoded response, or SSE events when `stream`"
+    "POST `body` to `path` on `cli`: the decoded response, or an async generator of SSE event dictionaries when `stream`"
     url = cli._url(path)
     if not stream:
         try: return dict2obj(await cli.transport.request('POST', url, params=params, json=body, headers=headers))
         except (httpx2.HTTPStatusError, httpx2.RequestError) as e: raise e.api_error() from e
     async def _events():
         try:
-            async for ev in cli.transport.stream('POST', url, params=params, json=body, headers=headers): yield dict2obj(ev)
+            async for ev in cli.transport.stream('POST', url, params=params, json=body, headers=headers): yield ev
         except (httpx2.HTTPStatusError, httpx2.RequestError) as e: raise e.api_error() from e
     return _events()
 

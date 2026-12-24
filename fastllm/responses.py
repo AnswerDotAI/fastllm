@@ -185,18 +185,23 @@ class ResponseStore:
 class ResponseTurn(BasicRepr):
     "A prepared Responses request for one provider call."
     def __init__(self, id, created_at, body, history, new_msgs, system='', previous=None, server_tools=None, call_kwargs=None):
-        store_attr(but='new_msgs')
+        store_attr(but='history,new_msgs,previous')
         if server_tools is None: self.server_tools = {}
         if call_kwargs is None: self.call_kwargs = {}
-        self.provider_previous_id = previous.provider_response_id if previous else None
-        self.provider_messages = new_msgs if self.provider_previous_id else list(history)
         reasoning = body.get('reasoning') or {}
         tools = list(body.get('tools') or []) + [dict(type='function', **get_schema(f, pname='parameters')) for f in self.server_tools.values()]
         instructions = '\n\n'.join(filter(None, [body.get('instructions'), system])) or None
-        self.provider_kwargs = dict(model=body['model'], previous_response_id=self.provider_previous_id, system=instructions, tools=tools or None,
+        self.provider_kwargs = dict(model=body['model'], system=instructions, tools=tools or None,
             prompt_cache_key=body['prompt_cache_key'], tool_choice=body.get('tool_choice'), parallel_tool_calls=body.get('parallel_tool_calls', True),
             reasoning_effort=reasoning.get('effort'), max_tokens=body.get('max_output_tokens'), temperature=body.get('temperature'),
             cache_idxs=body.get('cache_idxs'), ttl=body.get('ttl'), web_search_options=body.get('web_search_options'))
+        self._set_input(previous, history, new_msgs)
+
+    def _set_input(self, previous, history, new_msgs):
+        self.previous,self.history = previous,history
+        self.provider_previous_id = previous.provider_response_id if previous else None
+        self.provider_messages = new_msgs if self.provider_previous_id else list(history)
+        self.provider_kwargs['previous_response_id'] = self.provider_previous_id
 
 # %% #a648297f
 class AsyncResponses:
@@ -244,7 +249,10 @@ def state(self:ResponseTurn, comp, results=()):
 @patch
 def server_turn(self:ResponseTurn, state):
     "Continue the same public response with the host's results, the last message in `state.history`."
-    return ResponseTurn(self.id, self.created_at, self.body, state.history, [state.history[-1]], self.system, state, self.server_tools, self.call_kwargs)
+    turn = copy.copy(self)
+    turn.provider_kwargs = self.provider_kwargs.copy()
+    turn._set_input(state, state.history, [state.history[-1]])
+    return turn
 
 # %% #25502099
 def response_event(event_type, sequence_number, **kwargs):

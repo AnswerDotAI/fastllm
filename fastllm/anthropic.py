@@ -111,7 +111,6 @@ def norm_tr_parts(content):
 
 # %% #a3869e31
 def norm_sse_event(ev, **kwargs):
-    ev = obj2dict(ev)
     typ = ev.get("type")
     text, thinking, tcs, citations = None, None, [], None
     if typ == "content_block_start":

@@ -64,7 +64,6 @@ def raw_msg(resp):
 def norm_sse_event(ev, **kwargs):
     "Normalize a chat completion stream event."
     # usage always arrives as a single final event with choices: []
-    ev = obj2dict(ev)
     fin = nested_idx(ev, 'choices', 0, 'finish_reason')
     tcs = norm_tool_calls(ev, delta=True)
     dlt = nested_idx(ev, 'choices', 0, 'delta') or {}
