@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.101
+
+### New Features
+
+- Yield plain dicts for SSE events, drop redundant obj2dict conversions, and reuse ResponseTurn setup in `server_turn` ([#161](https://github.com/AnswerDotAI/fastllm/issues/161))
+
+
 ## 0.0.100
 
 ### New Features
