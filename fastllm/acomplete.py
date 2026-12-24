@@ -87,7 +87,7 @@ def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtr
 _timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
 
 def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout):
-    "Return `(client, proxy_url, model, target_vendor)`. Calls through `FASTLLM_RESPONSES_URL` use the resolved model name. Direct calls return `(client, None, model, vendor_name)`."
+    "Return `(client, proxy_model, model, target_vendor)`. For direct requests `proxy_model` is None. The proxy takes a vendor prefix, while the completion and pricing use the resolved model."
     def direct():
         client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)
         return client,None,model,vendor_name
@@ -98,7 +98,8 @@ def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, 
     target = vendor_name or infer_api_name(resolved)
     if target in vendor_mapping and os.getenv(vendor_mapping[target][2]): return direct()
     client = _mk_client(resolved, None, 'openai', None, None, url, xtra_hdrs, timeout)
-    return client,url,resolved,target
+    proxy_model = f'{target}/{resolved}' if target and resolved and not resolved.startswith(f'{target}/') else resolved
+    return client,proxy_model,resolved,target
 
 def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout):
     if not base_url: model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name)
@@ -164,23 +165,23 @@ def build_payload(msgs, model, api_name=None, vendor_name=None, **kwargs):
 @delegates(payload_kwargs)
 async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, oauth_token=None, base_url=None, endpoint=None, xtra_body=None, xtra_hdrs=None,
     stream=False, previous_response_id=None, stop_callables=None, retries=2, retry_delay=0.5, **kwargs):
-    "Unified completion across different APIs."
+    "Return a `Completion`, or an async iterator of parts and a final `Completion` when `stream=True`."
     if api_key and oauth_token: raise ValueError('Pass `api_key` or `oauth_token`, not both: a request has one identity')
     model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
     if api_name is not None and api_name in api_registry and not hasattr(api_registry[api_name], 'endpoint'):
-        cli,send_model,req_stream = None,model,True  # the plugin streams directly from the payload
+        cli = proxy_model = None  # the plugin streams directly from the payload
         vendor_name = info_vendor = ifnone(vendor_name, api_name)
-        if oauth_token: kwargs['oauth_token'] = oauth_token
+        if oauth_token: kwargs['oauth_token'] = oauth_token  # The plugin applies the user's token in mk_payload.
     else:
         auth = vendor_auth.get(vendor_name)
         if auth and not (api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
-        client,proxy,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
+        client,proxy_model,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
         cli,api_name,vendor_name = client
-        send_model,req_stream = model,stream or bool(proxy) or vendor_name == 'codex'
-        if proxy:
-            kwargs['proxy'] = True
-            if info_vendor and not model.startswith(f'{info_vendor}/'): send_model = f'{info_vendor}/{model}'
         info_vendor = info_vendor or vendor_name
+        if proxy_model is not None: kwargs['proxy'] = True
+
+    send_model = proxy_model or model
+    req_stream = stream or cli is None or proxy_model is not None or vendor_name == 'codex'
     if 'reasoning_effort' not in kwargs and (eff := defaults.reasoning_effort) is not None:
         if levels := effort_levels(get_model_info(model, info_vendor)): kwargs |= effort_kwargs(model, eff, info_vendor, levels=levels)
     api = api_registry[api_name]
