@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.102
+
+### Bug Fixes
+
+- Replay fenced tool results when continuing a response ([#162](https://github.com/AnswerDotAI/fastllm/pull/162)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.101
 
 ### New Features
