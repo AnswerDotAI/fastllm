@@ -14,7 +14,7 @@ from fastcore.utils import *
 from fastcore.meta import delegates
 from fasttransport.errors import *
 from .types import *
-from aidialog.msg_parts import Part, PartType, Msg, Text, Thinking, ToolUse, ToolResult, mk_part, fence_call_re, Completion
+from aidialog.msg_parts import Part, PartType, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, mk_part, fence_call_re, Completion
 
 # %% #400d628a
 class Delta(BasicRepr):
@@ -148,34 +148,30 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
     "Collect a Delta stream, yielding incremental `Part`s and a final Completion."
     part_accum,deltas,stop_callables = PartAccum(), [], L(stop_callables)
     fin = usg = last_typ = last_idx = None
-    def append(d, typ, tc=None, **fields):
+    def append(d, p):
         nonlocal last_typ, last_idx
-        if d.tool_calls and (tc is None or len(d.tool_calls)>1):
+        tc = isinstance(p, ToolUse)
+        if d.tool_calls and (not tc or len(d.tool_calls)>1):
             # Index only the current part, keeping the complete event for replay.
             d = copy.copy(d)
-            d.tool_calls = [tc] if tc else []
-        idx,next_idx = index_fn(d, typ, last_typ, last_idx)
-        if tc is None or tc.arguments != {'_done': True}: last_typ,last_idx = typ,next_idx
-        if tc is not None: return part_accum._append_tool(idx, tc)
-        part_accum.append(typ, idx, **fields)
+            d.tool_calls = [p] if tc else []
+        idx,next_idx = index_fn(d, p.type, last_typ, last_idx)
+        if not tc or p.arguments != {'_done': True}: last_typ,last_idx = p.type,next_idx
+        if tc: return part_accum._append_tool(idx, p)
+        part_accum.append(p.type, idx, p.text, p.citations if isinstance(p, Text) else None)
+        return p
 
     stop = False
     async for d in it:
         if not stop:
             if stop_callables: stop = stop_and_trim(part_accum, d, stop_callables)
-            for typ,value in ((PartType.text, d.text), (PartType.thinking, d.thinking)):
-                if value:
-                    append(d, typ, txt=value)
-                    yield mk_part(typ, text=value)
-            if d.citations:
-                append(d, PartType.text, citations=d.citations)
-                yield Text('', citations=d.citations)
+            if d.text: yield append(d, Text(d.text))
+            if d.thinking: yield append(d, Thinking(d.thinking))
+            if d.citations: yield append(d, Text('', citations=d.citations))
         if stop: yield Status('processing')
         for tc in d.tool_calls:
-            if ready := append(d, PartType.tool_use, tc): yield ready
-        if d.refusal:
-            append(d, PartType.refusal, txt=d.refusal)
-            yield mk_part(PartType.refusal, text=d.refusal)
+            if ready := append(d, tc): yield ready
+        if d.refusal: yield append(d, Refusal(d.refusal))
         if d.finish_reason: fin = d.finish_reason
         if d.usage: usg = d.usage
         deltas.append(d)

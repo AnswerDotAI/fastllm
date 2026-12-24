@@ -238,25 +238,24 @@ def _short_results(msgs, tmsg):
     short = Msg(tmsg.role, [shorten(p) if isinstance(p, ToolResult) else p for p in tmsg.content])
     return [short if m is tmsg else m for m in msgs]
 
-async def _attempt(msgs, model, opts):
-    "Yield any streamed parts followed by the final Completion."
-    res = await acomplete(msgs, model, **opts)
-    if opts['stream']:
-        async for o in res: yield o
-    else: yield res
-
 @patch
 async def _complete(self:AsyncChat, tmsg):
-    "Retry only a tool follow-up rejected before the first item."
-    attempt = _attempt(self.turn_msgs, self.model, self.turn_kwargs)
-    try: first = await anext(attempt)
+    "Yield any streamed parts and the final Completion. Retry only a tool follow-up rejected before the first item."
+    async def attempt():
+        res = await acomplete(self.turn_msgs, self.model, **self.turn_kwargs)
+        if self.turn_kwargs['stream']:
+            async for o in res: yield o
+        else: yield res
+
+    items = attempt()
+    try: first = await anext(items)
     except ContextWindowExceededError:
         if tmsg is None: raise
         self.turn_msgs = _short_results(self.turn_msgs, tmsg)
         self.turn_kwargs.update(tool_choice='none', web_search_options=None)
-        attempt = _attempt(self.turn_msgs, self.model, self.turn_kwargs)
+        items = attempt()
     else: yield first
-    async for o in attempt: yield o
+    async for o in items: yield o
 
 @patch
 @delegates(acomplete)
@@ -275,16 +274,17 @@ async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwarg
         self.turn_kwargs = self._prep_call(search, t.think, t.max_tokens, system=self.turn_sysp, stream=t.stream,
             tool_choice=tool_choice, temperature=None if t.think else ifnone(t.temp,self.temp), **kwargs)
         async for o in self._call_cbs('before_acomplete'): yield o
-        async for res in self._complete(tmsg):
-            if isinstance(res, Completion): continue
-            if isinstance(res, Thinking) and self.showthink: res.showthink = True
-            yield postproc(res)
+        parts = astream_with_complete(self._complete(tmsg), postproc)
+        async for p in parts:
+            if isinstance(p, Thinking) and self.showthink: p.showthink = True
+            yield p
+        res = parts.value
         self.turn_res, self.turn_msg = res, contents(res)
         self.hist.append(self.turn_msg)
         if self.use_previous_response_id:
-            if res.response_id: self.response_id,offset = res.response_id,len(self.hist)
-            elif res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
-            else: self.response_id,offset = None,0
+            self.response_id = res.response_id
+            if not self.response_id and res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
+            offset = len(self.hist)
         async for o in self._call_cbs('after_acomplete'): yield o
         self._track(self.turn_res)
         yield res
@@ -316,7 +316,7 @@ async def __call__(
     stream=False,      # Stream results
     max_steps=2,       # Maximum tool rounds before the final answer, including fenced code
     final_prompt=_final_prompt, # Prompt after the last tool round
-    return_all=False,  # Returns all intermediate ModelResponses if not streaming and has tool calls
+    return_all=False,  # Return an async iterator over each request's Completion and tool events even without streaming
     tool_choice=None,  # Force ('required'/a tool name) or disable ('none') tool use
     max_tokens=None,   # Response token limit (default: the model's maximum)
     n_workers=8,       # Max concurrent tool executions
@@ -451,6 +451,7 @@ class FenceToolCallback(ChatCallback):
                 for p in reversed(m.content):
                     if isinstance(p, Text):
                         p.text += out
+                        self.chat.response_id = None  # Replay the assistant message that now contains the result.
                         break
                 self.chat.toolloop = True
                 if self.stream: yield Text(out)

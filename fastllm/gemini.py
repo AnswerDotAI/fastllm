@@ -62,27 +62,20 @@ def _unique_call_id(cid, seen):
     seen.add(cid)
     return cid
 
-def _dedupe_fc_ids(parts, seen=None):
-    "Ensure every `functionCall` in `parts` has a unique non-empty `id`, updating `parts` in place when missing or colliding."
-    seen = set() if seen is None else seen
-    for p in parts:
-        if not (fc := p.get('functionCall')): continue
-        cid = _unique_call_id(fc.get('id'), seen)
-        if fc.get('id') != cid: p['functionCall'] = {**fc, 'id': cid}
-    return parts
-
-def _fn_call(p):
+def _fn_call(p, seen):
+    "Give the call a unique ID and keep that ID on the Gemini part for replay."
     fc = p['functionCall']
-    return ToolUse(id=fc['id'], name=fc.get("name", ""), arguments=fc.get("args") or {},
+    cid = _unique_call_id(fc.get('id'), seen)
+    if fc.get('id') != cid: p['functionCall'] = {**fc, 'id': cid}
+    return ToolUse(id=cid, name=fc.get("name", ""), arguments=fc.get("args") or {},
         raw={k:v for k,v in p.items() if k != "functionCall"})
-
-def _fn_calls(parts, seen=None): return [_fn_call(p) for p in _dedupe_fc_ids(parts, seen) if p.get('functionCall')]
 
 def norm_tool_calls(resp):
     "Tool calls of a response: the `google_search` call its grounding describes, then its `functionCall` parts"
     cand = _candidate(resp)
     _,call = grounding(cand)
-    return ([call] if call else []) + _fn_calls(_parts(cand))
+    seen = set()
+    return ([call] if call else []) + [_fn_call(p, seen) for p in _parts(cand) if p.get('functionCall')]
 
 # %% #90504163
 def _usage_metadata(resp):
@@ -127,10 +120,11 @@ def norm_parts(resp):
     c0 = _candidate(resp)
     cites,call = grounding(c0)
     parts = [call] if call else []
-    for p in _dedupe_fc_ids(_parts(c0)):
+    seen = set()
+    for p in _parts(c0):
         if 'toolCall' in p or 'toolResponse' in p: continue
         typ = _gem_part_type(p)
-        if typ == PartType.tool_use:      parts.append(_fn_call(p))
+        if typ == PartType.tool_use:      parts.append(_fn_call(p, seen))
         elif typ == PartType.thinking:    parts.append(Thinking(p.get("text",""), raw=p))
         elif typ == PartType.tool_result: parts.append(ToolResult(text=p.get("text",""), raw=p))
         else:                             parts.append(Text(p.get("text",""), raw=p))
@@ -144,18 +138,23 @@ def raw_msg(resp):
 
 # %% #9a5024ee
 def norm_sse_event(ev, seen=None, **kwargs):
-    "Normalize Gemini stream event into Delta."
-    # Gemini call-ID repair updates replay parts in place. Don't change the incoming chunk.
-    if any('functionCall' in p for p in _parts(_candidate(ev))): ev = deepcopy(ev)
+    "Normalize one Gemini chunk. Pass the same `seen` set for all chunks of a generation to keep call IDs unique."
+    if ev.get('error'): raise api_error_from_event(ev)
     cand = _candidate(ev)
-    finish_reason = norm_finish(ev)
     parts = _parts(cand)
-    thinking = "".join(p.get("text","") for p in parts if p.get("thought") and "text" in p)
-    txt = "".join(p.get("text","") for p in parts if not p.get("thought") and "text" in p)
-    cites,call = grounding(cand) if 'groundingMetadata' in cand else ([], None)  # a search is reported once its grounding arrives
-    tcs = _fn_calls(parts, seen=seen) + ([call] if call else [])
-    if ev.get("error"): raise api_error_from_event(ev)
-    return Delta(text=txt, thinking=thinking, tool_calls=tcs, citations=cites, finish_reason=finish_reason, usage=norm_usage(ev), raw=ev, **kwargs)
+    # ID repair updates replay parts in place. Don't change the incoming chunk.
+    if any('functionCall' in p for p in parts):
+        ev = deepcopy(ev)
+        parts = _parts(_candidate(ev))
+    if seen is None: seen = set()
+    text,thinking,tcs = [],[],[]
+    for p in parts:
+        if 'text' in p: (thinking if p.get('thought') else text).append(p['text'])
+        if p.get('functionCall'): tcs.append(_fn_call(p, seen))
+    cites,call = grounding(cand) if 'groundingMetadata' in cand else ([], None)
+    if call: tcs.append(call)
+    return Delta(text=''.join(text), thinking=''.join(thinking), tool_calls=tcs, citations=cites,
+        finish_reason=norm_finish(ev), usage=norm_usage(ev), raw=ev, **kwargs)
 
 # %% #ebd6fdd4
 def delta_index_fn(d, typ, last_typ, last_idx):
