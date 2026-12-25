@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.104
+
+### Breaking Changes
+
+- Replace chat callbacks with direct tool handling ([#164](https://github.com/AnswerDotAI/fastllm/pull/164)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.103
 
 ### Bug Fixes
