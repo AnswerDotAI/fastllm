@@ -75,8 +75,8 @@ def _mk_tool_result(res):
 # %% #a0fcc96e
 def _tool_names(tool_schemas): return {s[0] for t in tool_schemas or [] if (s:=fn_schema(t))}
 
-async def _alite_call_func(tc, tool_schemas, ns):
-    if tc.name not in _tool_names(tool_schemas): return f"Tool not defined in tool_schemas: {tc.name}"
+async def _alite_call_func(tc, names, ns):
+    if tc.name not in names: return f"Tool not defined in tool_schemas: {tc.name}"
     return _mk_tool_result(await call_func_async(tc.name, tc.arguments, ns=ns, raise_on_err=False))
 
 # %% #6fb0e375
@@ -147,7 +147,7 @@ class AsyncChat:
         tool_reminder=_tool_reminder, # Text after a tool batch; None disables the reminder
     ):
         "LiteLLM chat client."
-        model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
+        model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url)
         hist,tools = mk_msgs(hist),listify(tools)
         if ns is None: ns = mk_ns(tools) if tools else globals()
         self.tool_schemas = [lite_mk_func(t) for t in tools] if tools else None
@@ -164,8 +164,6 @@ class AsyncChat:
         self.hist = mk_msgs(self.hist)
         return self.sp, self.hist
     
-    @property
-    def tcdict(self): return dict(tool_schemas=self.tool_schemas, ns=self.ns)
     def _track(self, res):
         u = UsageStats.from_response(res)
         u.cost *= (1 + self.markup)
@@ -232,12 +230,13 @@ async def _complete(self:AsyncChat, msgs, params, tmsg):
 async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kwargs):
     "Run the model and its tools until the turn ends."
     offset,tmsg = 0,None
-    langs = _active_fence_langs(self.tool_schemas)
+    system,hist = self._prep_msg(msg)
+    names = _tool_names(self.tool_schemas)
+    langs = _active_fence_langs(names)
     for step in range(t.max_steps+1):
         if step==t.max_steps or (tmsg and _has_stop(tmsg.content)):
             tool_choice,search = 'none',False
-            if step: msg = mk_msg(t.final_prompt)
-        system,hist = self._prep_msg(msg)
+            if step and t.final_prompt is not None: hist.append(mk_msg(t.final_prompt))
         msgs = split_fence_msgs(hist[offset:] if self.response_id else hist)
         if self.tool_reminder: _inject_tool_reminder(msgs, self.tool_reminder)
         params = self._prep_call(search, t.think, t.max_tokens, system=system, stream=t.stream,
@@ -251,11 +250,11 @@ async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kw
             if isinstance(p, Thinking) and self.showthink: p.showthink = True
             yield p
         res = parts.value
-        self.hist.append(res.message)
+        hist.append(res.message)
         if self.use_previous_response_id:
             self.response_id = res.response_id
             if not self.response_id and res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
-            offset = len(self.hist)
+            offset = len(hist)
         if warning := _stop_warning(res):
             add_warning(res, warning)
             if t.stream: yield Text(f'\n\nwarning: {warning}\n\n')
@@ -263,14 +262,14 @@ async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kw
         yield res
 
         if params['tool_choice']=='none': return
-        msg = tmsg = None
+        tmsg = None
         fence = await self._run_fence(res.message, langs)
         if fence and t.stream: yield Text(fence)
         if tcs := [tc for tc in res.tool_calls if not tc.server]:
-            tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, **self.tcdict)
+            tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, names=names, ns=self.ns)
             tmsg = mk_tool_res_msg(tcs, tres)
             for r in tmsg.content: yield r
-            self.hist.append(tmsg)
+            hist.append(tmsg)
             yield Refresh()
         elif not fence: return
 
@@ -347,8 +346,7 @@ def _stop_warning(res):
 # %% #aa7630b2
 _lang2tool = dict(py='python', bash='bash')
 
-def _active_fence_langs(tool_schemas):
-    names = _tool_names(tool_schemas)
+def _active_fence_langs(names):
     return {lang for lang, tname in _lang2tool.items() if tname in names}
 
 # %% #72274cdc

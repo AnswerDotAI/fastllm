@@ -23,6 +23,8 @@ from aidialog.msg_parts import (MdStr, Part, PartType, mk_part, Msg, Completion,
 from .streaming import *
 from .streaming import mk_acollect_stream
 
+_protocol_headers = {"anthropic-version": "2023-06-01"}
+
 # %% #5656d1d6
 ant_tc_types = ("tool_use", "server_tool_use", "mcp_tool_use")
 
@@ -350,9 +352,8 @@ def mk_payload(msgs, model, vendor_name=None, **kwargs):
 # %% #60d52c1f
 def get_hdrs(api_key=None, oauth_token=None):
     "An OAuth token travels as a bearer under Anthropic's OAuth beta; an API key as `x-api-key`"
-    hdrs = {"anthropic-version": "2023-06-01"}
-    if oauth_token: return hdrs | {"Authorization": f"Bearer {oauth_token}", "anthropic-beta": "oauth-2025-04-20"}
-    return hdrs | {"x-api-key": get_api_key(api_key, 'ANTHROPIC_API_KEY')}
+    if oauth_token: return _protocol_headers | {"Authorization": f"Bearer {oauth_token}", "anthropic-beta": "oauth-2025-04-20"}
+    return _protocol_headers | {"x-api-key": get_api_key(api_key, 'ANTHROPIC_API_KEY')}
 
 
 # %% #0d03643a
@@ -369,4 +370,4 @@ def cost(usage, m):
 # %% #f7c0b989
 api_registry.register('anthropic', norm_tool_calls=norm_tool_calls, norm_parts=norm_parts, norm_finish=norm_finish, norm_usage=norm_usage,
     finalize_usage=finalize_usage, raw_msg=raw_msg, collate_raw=collate_raw, acollect_stream=acollect_stream, mk_payload=mk_payload,
-    cost=cost, get_hdrs=get_hdrs, prep_cache=apply_cache_idxs, endpoint='/v1/messages')
+    cost=cost, get_hdrs=get_hdrs, protocol_headers=_protocol_headers, prep_cache=apply_cache_idxs, endpoint='/v1/messages')

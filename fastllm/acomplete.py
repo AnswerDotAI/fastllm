@@ -59,37 +59,36 @@ def resolve_model(model):
     resolved = model_aliases.get(name, name)
     return f'{vendor}/{resolved}' if vendor else resolved
 
-def _resolve_target(model, api_name, vendor_name, base_url=None, api_key=None, oauth_token=None):
-    if not (api_name or vendor_name or (base_url and (api_key or oauth_token))):
+def _resolve_target(model, api_name, vendor_name, base_url=None):
+    if not (api_name or vendor_name or base_url):
         v, m = split_vendor(model)
         if v in vendor_mapping: vendor_name, model = v, m
         elif v: api_name, model = v, m  # a registered transport api (e.g. claude_code): not an HTTP vendor
     return model, api_name, vendor_name
 
 # %% #79075d95
-@flexicache()
-def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout):
+def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout, http_client):
     err_msg = f"pass a vendor ({', '.join(vendor_mapping)}) or `api_name`, `base_url` and `api_key`"
     if not (vendor_name or base_url): vendor_name = api_name or infer_api_name(model)
     if vendor_name:
         if vendor_name not in vendor_mapping: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
         api_name, url, env_api_nm = vendor_mapping[vendor_name]
+        if not (base_url or oauth_token): api_key = get_api_key(api_key, env_api_nm)
         base_url = base_url or url
-        if not oauth_token: api_key = get_api_key(api_key, env_api_nm)
     elif base_url: vendor_name, api_name = 'custom', ifnone(api_name, 'openai_chat')
     else: raise ValueError(f"Model {model} can't be auto resolved, {err_msg}")
     api = api_registry[api_name]
-    auth_hdrs = api.get_hdrs(api_key, oauth_token) if (api_key or oauth_token or vendor_name != 'custom') else {}
-    hdrs = merge(auth_hdrs, ifnone(xtra_hdrs, {}))
-    cli = AsyncHttpCli(base_url, base_headers=hdrs, timeout=timeout, retries=0)
+    headers = api.get_hdrs(api_key, oauth_token) if api_key or oauth_token else getattr(api, 'protocol_headers', {})
+    hdrs = merge(headers, ifnone(xtra_hdrs, {}))
+    cli = AsyncHttpCli(base_url, base_headers=hdrs, client=http_client, timeout=timeout, retries=0)
     return cli, api_name, vendor_name
 
 _timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
 
-def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout):
+def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout, http_client=None):
     "Return `(client, proxy_model, model, target_vendor)`. For direct requests `proxy_model` is None. The proxy takes a vendor prefix, while the completion and pricing use the resolved model."
     def direct():
-        client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)
+        client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout, http_client)
         return client,None,model,vendor_name
     if base_url or api_key or oauth_token or (api_name and api_name != 'openai'): return direct()
     if not (url := os.getenv('FASTLLM_RESPONSES_URL')): return direct()
@@ -97,13 +96,13 @@ def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, 
     resolved = resolve_model(model)
     target = vendor_name or infer_api_name(resolved)
     if target in vendor_mapping and os.getenv(vendor_mapping[target][2]): return direct()
-    client = _mk_client(resolved, None, 'openai', None, None, url, xtra_hdrs, timeout)
+    client = _mk_client(resolved, None, 'openai', None, None, url, xtra_hdrs, timeout, http_client)
     proxy_model = f'{target}/{resolved}' if target and resolved and not resolved.startswith(f'{target}/') else resolved
     return client,proxy_model,resolved,target
 
-def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout):
-    if not base_url: model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name)
-    return _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout)[0]
+def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout, http_client=None):
+    model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url)
+    return _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout, http_client)[0]
 
 # %% #df851a5c
 ContextWindowExceededError = errors.ContextWindowExceededError
@@ -164,18 +163,18 @@ def build_payload(msgs, model, api_name=None, vendor_name=None, **kwargs):
 # %% #0a1b5a22
 @delegates(payload_kwargs)
 async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, oauth_token=None, base_url=None, endpoint=None, xtra_body=None, xtra_hdrs=None,
-    stream=False, previous_response_id=None, stop_callables=None, retries=2, retry_delay=0.5, **kwargs):
+    stream=False, previous_response_id=None, stop_callables=None, retries=2, retry_delay=0.5, http_client=None, **kwargs):
     "Return a `Completion`, or an async iterator of parts and a final `Completion` when `stream=True`."
     if api_key and oauth_token: raise ValueError('Pass `api_key` or `oauth_token`, not both: a request has one identity')
-    model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
+    model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url)
     if api_name is not None and api_name in api_registry and not hasattr(api_registry[api_name], 'endpoint'):
         cli = proxy_model = None  # the plugin streams directly from the payload
         vendor_name = info_vendor = ifnone(vendor_name, api_name)
         if oauth_token: kwargs['oauth_token'] = oauth_token  # The plugin applies the user's token in mk_payload.
     else:
         auth = vendor_auth.get(vendor_name)
-        if auth and not (api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
-        client,proxy_model,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url)
+        if auth and not (base_url or api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
+        client,proxy_model,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, http_client=http_client)
         cli,api_name,vendor_name = client
         info_vendor = info_vendor or vendor_name
         if proxy_model is not None: kwargs['proxy'] = True
