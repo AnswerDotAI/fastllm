@@ -132,9 +132,9 @@ def norm_sse_event(ev, **kwargs):
     if typ == "error": raise api_error_from_event(ev)
 
 # %% #66370799
-def delta_index_fn(d, typ, last_typ, last_idx):
-    'Returns accumulation index for current delta and updated last idx'
-    idx = nested_idx(d, 'raw', 'output_index')
+def delta_index_fn(raw, part, last_typ, last_idx):
+    "Group parts by the output item's index."
+    idx = raw.get('output_index')
     return idx, idx
 
 # %% #689e31b0

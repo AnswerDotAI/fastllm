@@ -139,9 +139,9 @@ def norm_sse_event(ev, **kwargs):
     return Delta(text=text, thinking=thinking, tool_calls=tcs, citations=citations, raw=ev, **kwargs)
 
 # %% #33cd3bd3
-def delta_index_fn(d, typ, last_typ, last_idx):
-    'Returns accumulation index for current delta and updated last idx'
-    return nested_idx(d, 'raw', 'index'), None
+def delta_index_fn(raw, part, last_typ, last_idx):
+    "Group fragments by content block."
+    return raw.get('index'), None
 
 # %% #de900e34
 def collate_raw(deltas):
@@ -192,7 +192,7 @@ def denorm_user(m:Msg):
 # %% #37b63cc2
 def denorm_tool_result(p:ToolResult):
     "Convert canonical tool_result Part to Anthropic tool_result content block."
-    tid = _sanid(p.id or (p.raw or {}).get('call_id',''))
+    tid = _sanid(p.id or (p.raw or {}).get('call_id'))
     if isinstance(p.text, list):
         blocks = []
         for pp in p.text:
@@ -200,8 +200,8 @@ def denorm_tool_result(p:ToolResult):
             elif isinstance(pp, InputImage): blocks.append(denorm_image(pp, max_sz=2000))
             elif isinstance(pp, InputFile):  blocks.append(denorm_file(pp))
             else: raise ValueError(f"Anthropic tool_result does not support {pp.type}")
-        return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=blocks), p)
-    return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=tool_text(p.text)), p)
+    else: blocks = tool_text(p.text)
+    return _ant_cc(dict(type='tool_result', tool_use_id=tid, content=blocks), p)
 
 # %% #6ec772cb
 def denorm_tool_use(p:ToolUse):

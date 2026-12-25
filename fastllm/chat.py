@@ -192,9 +192,6 @@ class AsyncChat:
         L(cbs).map(self.add_cb)
         return self
 
-# %% #2e469ea1
-def _usrtools(tcs): return L(tcs).filter(lambda o: not o.server) if tcs else None
-
 # %% #06e898fd
 @patch
 def _prep_call(self:AsyncChat, search=None, think=None, max_tokens=None, **kwargs):
@@ -292,7 +289,7 @@ async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwarg
         self.toolloop, self.prompt, tmsg = False, None, None
         if self.turn_kwargs.get('tool_choice')=='none': return
         async for o in self._call_cbs('before_tool_calls'): yield o
-        if tcs := _usrtools(res.tool_calls):
+        if tcs := [tc for tc in res.tool_calls if not tc.server]:
             tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, **self.tcdict)
             tmsg = mk_tool_res_msg(tcs, tres)
             for r in tmsg.content: yield r
