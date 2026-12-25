@@ -6,14 +6,12 @@ Docs: https://AnswerDotAI.github.io/fastllm/chat.md"""
 
 # %% auto #0
 __all__ = ['effort', 'contents', 'stop_reason', 'cite_footnote', 'postproc', 'astream_with_complete', 'Refresh', 'lite_mk_func',
-           'structured', 'AsyncChat', 'ChatCallback', 'DeepseekMsgsCallback', 'add_warning', 'StopReasonCallback',
-           'run_fence_tool', 'FenceToolCallback', 'ToolReminderCallback', 'StopSequencesCallback', 'StreamAccum',
-           'adisplay_stream']
+           'structured', 'AsyncChat', 'add_warning', 'run_fence_tool', 'StreamAccum', 'adisplay_stream']
 
 # %% #d5a3bc1f
 import secrets, inspect
 from typing import Optional,Callable
-from fastcore.funccall import mk_ns, call_func, call_func_async, get_schema
+from fastcore.funccall import mk_ns, call_func_async, get_schema
 from fastcore.utils import *
 from fastcore.meta import delegates
 
@@ -75,17 +73,11 @@ def _mk_tool_result(res):
     return res if isinstance(res, ToolResult) else tool_text(res)
 
 # %% #a0fcc96e
-def _call_func(tc:ToolUse, tool_schemas, ns, callf):
-    "Call tool function synchronously and return formatted result"
-    fn, valid = tc.name, {fs[0] for o in tool_schemas or [] if (fs:=fn_schema(o))}
-    if fn not in valid: return f"Tool not defined in tool_schemas: {fn}"
-    else: return callf(fn, tc.arguments, ns=ns, raise_on_err=False)
+def _tool_names(tool_schemas): return {s[0] for t in tool_schemas or [] if (s:=fn_schema(t))}
 
-# %% #dbbb66e9
-def _lite_call_func(tc, tool_schemas, ns):
-    "Call tool function synchronously and return formatted result"
-    res = _call_func(tc, tool_schemas, ns, call_func)
-    return _mk_tool_result(res)
+async def _alite_call_func(tc, tool_schemas, ns):
+    if tc.name not in _tool_names(tool_schemas): return f"Tool not defined in tool_schemas: {tc.name}"
+    return _mk_tool_result(await call_func_async(tc.name, tc.arguments, ns=ns, raise_on_err=False))
 
 # %% #6fb0e375
 @delegates(acomplete)
@@ -124,6 +116,9 @@ _final_prompt = dict(role="user", content="You have used all your tool calls for
 
 _cwe_msg = "ContextWindowExceededError: Do no more tool calls and complete your response now. Inform user that you ran out of context and explain what the cause was. This is the response to this tool call, truncated if needed: "
 
+# %% #1b404e0f
+_tool_reminder = '\n<system-reminder>After *EVERY* tool call result, no matter how small, briefly summarise in prose what you found, before continuing or calling another tool.</system-reminder>'
+
 # %% #cb3d7e77
 class AsyncChat:
     def __init__(
@@ -149,8 +144,7 @@ class AsyncChat:
         use_previous_response_id=False, # Continue tool rounds with Responses IDs instead of replaying history
         markup=0,                 # Cost markup multiplier (e.g. 0.5 for 50%)
         showthink=False,          # Stamp streamed thinking parts to display their text rather than 🧠 glyphs
-        cbs:list=None,            # Chat callbacks
-        default_cbs=True          # Whether to include default callbacks
+        tool_reminder=_tool_reminder, # Text after a tool batch; None disables the reminder
     ):
         "LiteLLM chat client."
         model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url, api_key, oauth_token)
@@ -162,10 +156,7 @@ class AsyncChat:
         self._turn_start = 0    # index into `hist` where the current turn began, for `full`
         self.last_req_use = None  # usage of the latest request only; `use` accumulates across a turn's tool-call steps
         if prompt_cache_key is None: prompt_cache_key = secrets.token_hex(16)
-        store_attr(but='cbs')
-        self.cbs = L()
-        if default_cbs: self.add_cbs(defaults.chat_callbacks)
-        self.add_cbs(cbs)
+        store_attr()
     
     def _prep_msg(self, msg=None):
         "Prepare the system prompt and messages list for the API call"
@@ -180,17 +171,6 @@ class AsyncChat:
         u.cost *= (1 + self.markup)
         self.last_req_use = u
         self.use += u
-
-    def add_cb(self, cb):
-        if isinstance(cb, type): cb = cb()
-        cb.chat = self
-        self.cbs.append(cb)
-        return self
-
-    def add_cbs(self, cbs):
-        if cbs is None: return self
-        L(cbs).map(self.add_cb)
-        return self
 
 # %% #06e898fd
 @patch
@@ -217,12 +197,6 @@ def print_hist(self:AsyncChat):
     "Print each message on a different line"
     return display_list(self.hist)
 
-# %% #bf84d49a
-async def _alite_call_func(tc, tool_schemas, ns):
-    "Call tool function asynchronously and return formatted result"
-    res = _call_func(tc, tool_schemas, ns, call_func_async)
-    return _mk_tool_result(await maybe_await(res))
-
 # %% #a049cf52
 def _short_results(msgs, tmsg):
     "Shorten the latest tool results for one request without changing history or media."
@@ -236,70 +210,69 @@ def _short_results(msgs, tmsg):
     return [short if m is tmsg else m for m in msgs]
 
 @patch
-async def _complete(self:AsyncChat, tmsg):
-    "Yield any streamed parts and the final Completion. Retry only a tool follow-up rejected before the first item."
-    async def attempt():
-        res = await acomplete(self.turn_msgs, self.model, **self.turn_kwargs)
-        if self.turn_kwargs['stream']:
+async def _complete(self:AsyncChat, msgs, params, tmsg):
+    "Retry only a tool follow-up rejected before the first item."
+    async def attempt(messages):
+        res = await acomplete(messages, self.model, **params)
+        if params['stream']:
             async for o in res: yield o
         else: yield res
 
-    items = attempt()
+    items = attempt(msgs)
     try: first = await anext(items)
     except ContextWindowExceededError:
         if tmsg is None: raise
-        self.turn_msgs = _short_results(self.turn_msgs, tmsg)
-        self.turn_kwargs.update(tool_choice='none', web_search_options=None)
-        items = attempt()
+        params.update(tool_choice='none', web_search_options=None)
+        items = attempt(_short_results(msgs, tmsg))
     else: yield first
     async for o in items: yield o
 
 @patch
 @delegates(acomplete)
-async def _call(self:AsyncChat, msg=None, search=None, tool_choice=None, **kwargs):
+async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kwargs):
     "Run the model and its tools until the turn ends."
-    t,offset,tmsg = self.turn_opts,0,None
+    offset,tmsg = 0,None
+    langs = _active_fence_langs(self.tool_schemas)
     for step in range(t.max_steps+1):
         if step==t.max_steps or (tmsg and _has_stop(tmsg.content)):
             tool_choice,search = 'none',False
             if step: msg = mk_msg(t.final_prompt)
-        self.turn_sysp, turn_msgs = self._prep_msg(msg)
-        self.turn_msgs = turn_msgs[offset:] if self.response_id else turn_msgs
-        async for o in self._call_cbs('after_msgs'): yield o
-
-        self.stream = t.stream
-        self.turn_kwargs = self._prep_call(search, t.think, t.max_tokens, system=self.turn_sysp, stream=t.stream,
+        system,hist = self._prep_msg(msg)
+        msgs = split_fence_msgs(hist[offset:] if self.response_id else hist)
+        if self.tool_reminder: _inject_tool_reminder(msgs, self.tool_reminder)
+        params = self._prep_call(search, t.think, t.max_tokens, system=system, stream=t.stream,
             tool_choice=tool_choice, temperature=None if t.think else ifnone(t.temp,self.temp), **kwargs)
-        async for o in self._call_cbs('before_acomplete'): yield o
-        parts = astream_with_complete(self._complete(tmsg), postproc)
+        if langs and tool_choice!='none':
+            stops = L(params.get('stop_callables'))
+            if not any(isinstance(s, FenceToolStop) for s in stops): params['stop_callables'] = stops + [FenceToolStop(langs)]
+
+        parts = astream_with_complete(self._complete(msgs, params, tmsg), postproc)
         async for p in parts:
             if isinstance(p, Thinking) and self.showthink: p.showthink = True
             yield p
         res = parts.value
-        self.turn_res, self.turn_msg = res, contents(res)
-        self.hist.append(self.turn_msg)
+        self.hist.append(res.message)
         if self.use_previous_response_id:
             self.response_id = res.response_id
             if not self.response_id and res.tool_calls: raise ValueError('tool-call response requires a continuation-capable transport')
             offset = len(self.hist)
-        async for o in self._call_cbs('after_acomplete'): yield o
-        self._track(self.turn_res)
+        if warning := _stop_warning(res):
+            add_warning(res, warning)
+            if t.stream: yield Text(f'\n\nwarning: {warning}\n\n')
+        self._track(res)
         yield res
 
-        self.toolloop, self.prompt, tmsg = False, None, None
-        if self.turn_kwargs.get('tool_choice')=='none': return
-        async for o in self._call_cbs('before_tool_calls'): yield o
+        if params['tool_choice']=='none': return
+        msg = tmsg = None
+        fence = await self._run_fence(res.message, langs)
+        if fence and t.stream: yield Text(fence)
         if tcs := [tc for tc in res.tool_calls if not tc.server]:
             tres = await parallel_async(_alite_call_func, tcs, timeout=t.tc_timeout, n_workers=t.n_workers, pause=t.pause, **self.tcdict)
             tmsg = mk_tool_res_msg(tcs, tres)
             for r in tmsg.content: yield r
             self.hist.append(tmsg)
             yield Refresh()
-            self.toolloop = True
-
-        async for o in self._call_cbs('after_tool_calls'): yield o
-        if not self.toolloop: return
-        msg = self.prompt
+        elif not fence: return
 
 # %% #1361515a
 @patch
@@ -324,9 +297,9 @@ async def __call__(
     self.response_id = None
     self.use = UsageStats()
     self._turn_start = len(self.hist)
-    self.turn_opts = AttrDict(temp=temp, think=think, stream=stream, max_steps=max_steps, final_prompt=final_prompt,
+    t = AttrDict(temp=temp, think=think, stream=stream, max_steps=max_steps, final_prompt=final_prompt,
         max_tokens=max_tokens, n_workers=n_workers, pause=pause, tc_timeout=tc_timeout)
-    result_gen = self._call(msg, search, tool_choice, **kwargs)
+    result_gen = self._call(t, msg, search, tool_choice, **kwargs)
     if stream or return_all: return result_gen
     async for res in result_gen: pass
     return res # normal chat behavior only return last msg
@@ -359,27 +332,6 @@ def dumps(self:AsyncChat, mx=None):
     "`hist` as JSON, one `msg2dict` dict per message; `mx` drops thinking and cuts tool and server results to `mx` characters"
     return dumps([msg2dict(m if mx is None else _trim(m, mx)) for m in self.hist], ensure_ascii=False)
 
-# %% #a4bbd2ce
-class ChatCallback(GetAttr):
-    order,_default,chat,run = 0,'chat',None,True
-    def __repr__(self): return type(self).__name__
-
-# %% #2f02135c
-@patch
-async def _call_cbs(self:AsyncChat, event):
-    for cb in self.cbs.sorted('order'):
-        if cb.run and hasattr(cb, event):
-            async for o in getattr(cb, event)(): yield o
-
-# %% #cf3f064c
-class DeepseekMsgsCallback(ChatCallback):
-    order = 10
-    async def after_msgs(self):
-        if 'deepseek' not in self.model: return
-        for m in self.turn_msgs:
-            if m.role=='assistant' and not any(isinstance(p, Thinking) for p in m.content): m.content.append(Thinking(''))
-        if False: yield
-
 # %% #ce47dc4a
 def add_warning(r, msg):
     wrn = Text(f"<warning>{msg}</warning>")
@@ -387,31 +339,16 @@ def add_warning(r, msg):
     else: r.message.content = [wrn]
 
 # %% #b6ea161d
-def _handle_stop_reason(res):
-    "Returns (action, warning_msg) - action is 'warning', 'pause', or None"
+def _stop_warning(res):
     sr = stop_reason(res)
-    if sr == 'length': return 'warning', 'Response was cut off at token limit.'
-    if sr == 'refusal': return 'warning', 'AI server provider content filter was applied to this request'
-    if sr == 'content_filter': return 'warning', 'AI server provider content filter was applied to this request.'
-    # if sr == 'pause_turn': return 'retry', None # TODO: Not a canonical finish reason
-    return None, None
-
-# %% #daf876f4
-class StopReasonCallback(ChatCallback):
-    order = 40
-    async def after_acomplete(self):
-        action,msg = _handle_stop_reason(self.turn_res)
-        if action != 'warning': return
-        add_warning(self.chat.turn_res, msg)
-        if self.stream: yield Text(f'\n\nwarning: {msg}\n\n')
+    if sr == 'length': return 'Response was cut off at token limit.'
+    if sr in ('refusal', 'content_filter'): return 'AI server provider content filter was applied to this request.'
 
 # %% #aa7630b2
 _lang2tool = dict(py='python', bash='bash')
 
 def _active_fence_langs(tool_schemas):
-    "Return set of active fence langs whose mapped tool is registered"
-    if not tool_schemas: return set()
-    names = {fs[0] for t in tool_schemas if (fs:=fn_schema(t))}
+    names = _tool_names(tool_schemas)
     return {lang for lang, tname in _lang2tool.items() if tname in names}
 
 # %% #72274cdc
@@ -425,65 +362,19 @@ async def run_fence_tool(lang, code, ns):
     return mk_result_fence(trunc_str(tool_text(res), mx=mx))
 
 # %% #740ee3a4
-class FenceToolCallback(ChatCallback):
-    order = 20
-
-    async def after_msgs(self):
-        self.chat.turn_msgs = split_fence_msgs(self.turn_msgs)
-        if False: yield
-
-    async def before_acomplete(self):
-        if self.turn_kwargs.get('tool_choice')=='none': return
-        if langs := _active_fence_langs(self.tool_schemas):
-            if not any(isinstance(s, FenceToolStop) for s in self.turn_kwargs.get('stop_callables', [])):
-                self.chat.turn_kwargs['stop_callables'] = self.turn_kwargs.get('stop_callables', []) + [FenceToolStop(langs)]
-        if False: yield
-
-    async def before_tool_calls(self):
-        if not _active_fence_langs(self.tool_schemas): return
-        if m := last(self.hist, lambda o: o.role == 'assistant'):
-            if fence := extract_fence_call(m.text):
-                lang, code = fence
-                out = await run_fence_tool(lang, code, self.ns)
-                for p in reversed(m.content):
-                    if isinstance(p, Text):
-                        p.text += out
-                        self.chat.response_id = None  # Replay the assistant message that now contains the result.
-                        break
-                self.chat.toolloop = True
-                if self.stream: yield Text(out)
+@patch
+async def _run_fence(self:AsyncChat, msg, langs):
+    if not langs or not (fence := extract_fence_call(msg.text)) or fence[0] not in langs: return
+    out = await run_fence_tool(*fence, self.ns)
+    last(msg.content, lambda p: isinstance(p, Text)).text += out
+    self.response_id = None  # Replay the assistant message that now contains the result.
+    return out
 
 # %% #1897aea2
 def _inject_tool_reminder(msgs, reminder):
     i = len(msgs)
     while i>0 and msgs[i-1].role=='tool': i-=1
-    if i>=len(msgs): return msgs
-    msgs,m = list(msgs),msgs[i]
-    m.content.append(Text(reminder))
-    msgs[i] = m
-    return msgs
-
-# %% #1b404e0f
-_tool_reminder = '\n<system-reminder>After *EVERY* tool call result, no matter how small, briefly summarise in prose what you found, before continuing or calling another tool.</system-reminder>'
-
-# %% #fab308b7
-class ToolReminderCallback(ChatCallback):
-    order = 30
-    def __init__(self, tool_reminder=_tool_reminder): store_attr()
-    async def after_msgs(self):
-        self.chat.turn_msgs = _inject_tool_reminder(self.turn_msgs, self.tool_reminder)
-        if False: yield
-
-# %% #663eee29
-class StopSequencesCallback(ChatCallback):
-    order = 30
-    def __init__(self, seqs): self.seqs = L(seqs)
-    async def before_acomplete(self):
-        self.chat.turn_kwargs['stop_callables'] = self.turn_kwargs.get('stop_callables', []) + [stop_sequences(self.seqs)]
-        if False: yield
-
-# %% #318ee856
-defaults.chat_callbacks = [FenceToolCallback, ToolReminderCallback, StopReasonCallback]
+    if i<len(msgs): msgs[i].content.append(Text(reminder))
 
 # %% #ead4b56d
 class StreamAccum:
