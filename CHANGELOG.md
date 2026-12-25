@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.107
+
+### New Features
+
+- Avoid copying accumulated responses during streaming stop checks ([#167](https://github.com/AnswerDotAI/fastllm/pull/167)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.106
 
 ### Breaking Changes
