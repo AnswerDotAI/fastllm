@@ -114,10 +114,13 @@ def _trim_delta(d, txt, s):
 
 # %% #efbf96d7
 def stop_and_trim(part_accum, d, stop_callables):
-    'Stop based on the accumulated text so far, and trim current delta'
-    parts = part_accum.get_merged(with_tools=False)
-    prev = parts[-1].text if parts and isinstance(parts[-1], Text) else ''
-    txt = prev + (d.text or '')
+    "Check the trailing text run, ignoring tool calls, and trim the current delta on a match."
+    chunks = [d.text or '']
+    for p in reversed(part_accum.parts.values()):
+        if isinstance(p, ToolUse): continue
+        if not isinstance(p, Text): break
+        chunks.append(p.text)
+    txt = ''.join(reversed(chunks))
     for f in stop_callables:
         if res:=f(txt):
             if isinstance(res, str): _trim_delta(d, txt, res)
