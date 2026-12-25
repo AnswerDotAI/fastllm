@@ -174,6 +174,8 @@ def _ant_cc(block, p):
     if p.cache_control: block['cache_control'] = p.cache_control
     return block
 
+def _ant_text(p): return _ant_cc(dict(type='text', text=p.text or ''), p)
+
 # %% #62e9a042
 def _sanid(id_str): return re.sub(r'[^a-zA-Z0-9_-]', '_', id_str or '')
 
@@ -182,7 +184,7 @@ def denorm_user(m:Msg):
     "Convert canonical user Msg to Anthropic user message."
     parts = []
     for p in m.content:
-        if   isinstance(p, Text):       parts.append(_ant_cc({"type":"text", "text":p.text or ''}, p))
+        if   isinstance(p, Text):       parts.append(_ant_text(p))
         elif isinstance(p, InputImage): parts.append(_ant_cc(denorm_image(p), p))
         elif isinstance(p, InputAudio): raise ValueError("Anthropic does not support audio input")
         elif isinstance(p, InputVideo): raise ValueError("Anthropic does not support video input")
@@ -214,7 +216,7 @@ def denorm_assistant(m:Msg):
         cc = [p.cache_control for p in m.content if p.cache_control]
         if not cc: return m.raw
         return m.raw | dict(content=m.raw['content'][:-1] + [m.raw['content'][-1] | dict(cache_control=cc[-1])])
-    blocks = [_ant_cc(dict(type='text', text=p.text or ''), p) if isinstance(p, Text) else denorm_tool_use(p) for p in rebuild_parts(m)]
+    blocks = [_ant_text(p) if isinstance(p, Text) else denorm_tool_use(p) for p in rebuild_parts(m)]
     return dict(role='assistant', content=blocks)
 
 def denorm_tool(m:Msg, prev=None):
@@ -222,7 +224,7 @@ def denorm_tool(m:Msg, prev=None):
     blks = prev['content'] if prev and prev.get('role') == 'assistant' and isinstance(prev.get('content'), list) else ()
     done = {b.get('tool_use_id') for b in blks if b.get('tool_use_id')}
     types = ToolResult if any(b.get('type') == 'server_tool_use' and b.get('id') not in done for b in blks) else (ToolResult, Text)
-    blocks = [denorm_tool_result(p) if isinstance(p, ToolResult) else _ant_cc(dict(type='text', text=p.text or ''), p)
+    blocks = [denorm_tool_result(p) if isinstance(p, ToolResult) else _ant_text(p)
         for p in m.content if isinstance(p, types)]
     return dict(role='user', content=blocks)
 
@@ -276,9 +278,9 @@ def denorm_web_search(v):
 
 # %% #6b485275
 def denorm_system(sp):
-    if isinstance(sp, Msg): sp = sp.content[0]
-    if isinstance(sp, Part): return [_ant_cc(dict(type='text', text=sp.text), sp)]
-    else: return sp
+    if isinstance(sp, Msg): return [_ant_text(p) for p in sp.content if isinstance(p, Text)]
+    if isinstance(sp, Part): return [_ant_text(sp)]
+    return sp
 
 # %% #edd87272
 def denorm_image(p, max_sz=None):
@@ -301,6 +303,7 @@ def _add_cache_control(
     for i in reversed(range(len(msg.content))):
         p = msg.content[i]
         if not isinstance(p, (Text, ToolUse)): continue
+        if p.cache_control: return msg
         cc = {"type": "ephemeral"} | ({"ttl": ttl} if ttl else {})
         msg = copy.copy(msg)
         msg.content = list(msg.content)
