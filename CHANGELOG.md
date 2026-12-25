@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.106
+
+### Breaking Changes
+
+- Support caller-managed HTTP clients and isolate custom endpoint credentials ([#166](https://github.com/AnswerDotAI/fastllm/pull/166)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.105
 
 ### Bug Fixes
