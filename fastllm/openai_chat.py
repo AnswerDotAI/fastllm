@@ -72,13 +72,11 @@ def norm_sse_event(ev, **kwargs):
         citations=dlt.get('annotations'), finish_reason=fin, usage=norm_usage(ev), raw=ev, **kwargs)
 
 # %% #cfec45b4
-def delta_index_fn(d, typ, last_typ, last_idx):
-    'Returns accumulation index for current delta and updated last idx'
-    if d.tool_calls: 
-        tc_idx = nested_idx(d.tool_calls, 0, 'raw', 'index')
-        return f"tool_{tc_idx}", last_idx
+def delta_index_fn(raw, part, last_typ, last_idx):
+    "Group tool fragments by call index and other parts by consecutive type."
+    if isinstance(part, ToolUse): return f"tool_{nested_idx(part.raw, 'index')}", last_idx
     if last_idx is None: return 0,0
-    if typ == last_typ: return last_idx, last_idx
+    if part.type == last_typ: return last_idx, last_idx
     return last_idx + 1, last_idx + 1
 
 # %% #b7a19b8d
@@ -96,7 +94,7 @@ def collate_raw(deltas):
             fn = tc.get('function') or {}
             t['function']['name'] += fn.get('name') or ''
             t['function']['arguments'] += fn.get('arguments') or ''
-    if tcs: msg['tool_calls'] = [tcs[i] for i in sorted(tcs)]
+    if tcs: msg['tool_calls'] = list(tcs.values())
     return msg
 
 # %% #e7f8965b

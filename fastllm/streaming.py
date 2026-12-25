@@ -151,11 +151,7 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
     def append(d, p):
         nonlocal last_typ, last_idx
         tc = isinstance(p, ToolUse)
-        if d.tool_calls and (not tc or len(d.tool_calls)>1):
-            # Index only the current part, keeping the complete event for replay.
-            d = copy.copy(d)
-            d.tool_calls = [p] if tc else []
-        idx,next_idx = index_fn(d, p.type, last_typ, last_idx)
+        idx,next_idx = index_fn(d.raw, p, last_typ, last_idx)
         if not tc or p.arguments != {'_done': True}: last_typ,last_idx = p.type,next_idx
         if tc: return part_accum._append_tool(idx, p)
         part_accum.append(p.type, idx, p.text, p.citations if isinstance(p, Text) else None)

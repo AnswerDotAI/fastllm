@@ -324,18 +324,20 @@ def close_text(self:_ResponseStream):
     return events
 
 # %% #d1679663
+def _call_key(call): return call.id, nested_idx(call.raw, 'index')
 @patch
 def tool_events(self:_ResponseStream, part):
     owner = 'provider' if part.server else 'host' if part.name in self.turn.server_tools else 'client'
-    if not part.id or part.id in self.calls or (not part.server and part.id in self.used_call_ids): part.id = _new_id('call')
-    if not part.server: self.used_call_ids.add(part.id)
+    cid,key = part.id,_call_key(part)
+    if not cid or key in self.calls or (not part.server and cid in self.used_call_ids): cid = _new_id('call')
+    if not part.server: self.used_call_ids.add(cid)
     index,args = len(self.output),_arguments(part.arguments)
-    self.calls[part.id] = index,owner
+    self.calls.setdefault(key, []).append((cid,index,owner))
     if owner != 'client':
         item = dict(id=_new_id('srv'), type='server_tool_call', status='in_progress', name=part.name, arguments=args)
         return [self.add_item(item)]
     item_id = _new_id('fc')
-    item = dict(id=item_id, type='function_call', status='in_progress', call_id=part.id, name=part.name, arguments='')
+    item = dict(id=item_id, type='function_call', status='in_progress', call_id=cid, name=part.name, arguments='')
     events = [self.add_item(item)]
     events.append(self.event('response.function_call_arguments.delta', item_id=item_id, output_index=index, delta=args))
     events.append(self.event('response.function_call_arguments.done', item_id=item_id, output_index=index, name=part.name, arguments=args))
@@ -380,11 +382,15 @@ def part_events(self:_ResponseStream, part):
 # %% #c96550ce
 @patch
 def close_parts(self:_ResponseStream, calls):
-    yield from self.close_thinking()
-    streamed = set(self.calls)
+    "Match calls by provider ID and stream index. Calls without either use arrival order."
+    events,matched = self.close_thinking(),[]
     for call in calls:
-        if call.id in streamed: streamed.remove(call.id)
-        else: yield from self.part_events(call)
+        key = _call_key(call)
+        if not self.calls.get(key): events += self.part_events(call)
+        call.id,index,owner = self.calls[key].pop(0)
+        matched.append((index,owner,call))
+    self.calls.clear()
+    return events,matched
 
 @patch
 async def end_step(self:_ResponseStream, calls):
@@ -392,8 +398,7 @@ async def end_step(self:_ResponseStream, calls):
     events,results,client = self.close_text(),[],False
     pending = []
     async with asyncio.TaskGroup() as group:
-        for call in calls:
-            index,owner = self.calls[call.id]
+        for index,owner,call in calls:
             if owner=='client':
                 client = True
                 continue
@@ -407,7 +412,6 @@ async def end_step(self:_ResponseStream, calls):
         item = dict(self.output[index], status='completed', output=call.text or '')
         if isinstance(call.text, MdStr): item['md'] = True
         events.append(self.done_item(index, item))
-    self.calls.clear()
     return events,results,bool(results) and not client
 
 # %% #e10c928b
@@ -427,8 +431,8 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
             stream = None
             if comp.usage is None: stats = None
             elif stats is not None: stats += UsageStats.from_response(comp)
-            calls = comp.tool_calls
-            for event in sse.close_parts(calls): yield event
+            events,calls = sse.close_parts(comp.tool_calls)
+            for event in events: yield event
             events,results,again = await sse.end_step(calls)
             for event in events: yield event
             next_state = turn.state(comp, results)

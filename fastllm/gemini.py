@@ -19,7 +19,7 @@ from fastcore.meta import *
 from fasttransport.errors import APIError, api_error_from_event
 
 from .types import *
-from aidialog.msg_parts import (MdStr, Part, PartType, Msg, Completion, Text, Thinking, ToolUse, ToolResult, tool_text,
+from aidialog.msg_parts import (MdStr, Part, Msg, Completion, Text, Thinking, ToolUse, ToolResult, tool_text,
     InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, data_url, url_mime)
 from .streaming import *
 from .streaming import mk_acollect_stream
@@ -108,13 +108,6 @@ def norm_finish(resp, tcs=None):
     return tool_finish(mp.get(reason, reason), tcs)
 
 # %% #81c2ce3f
-def _gem_part_type(p):
-    "Map Gemini part to canonical PartType."
-    if 'functionCall' in p: return PartType.tool_use
-    if 'executableCode' in p or 'codeExecutionResult' in p: return PartType.tool_result
-    if p.get('thought'): return PartType.thinking
-    return PartType.text
-
 def norm_parts(resp):
     "Normalize Gemini generateContent response; a search's `toolCall` and `toolResponse` parts give way to the call `grounding` builds"
     c0 = _candidate(resp)
@@ -123,12 +116,13 @@ def norm_parts(resp):
     seen = set()
     for p in _parts(c0):
         if 'toolCall' in p or 'toolResponse' in p: continue
-        typ = _gem_part_type(p)
-        if typ == PartType.tool_use:      parts.append(_fn_call(p, seen))
-        elif typ == PartType.thinking:    parts.append(Thinking(p.get("text",""), raw=p))
-        elif typ == PartType.tool_result: parts.append(ToolResult(text=p.get("text",""), raw=p))
-        else:                             parts.append(Text(p.get("text",""), raw=p))
-    if txts := [p for p in parts if isinstance(p, Text)]: txts[0].citations = cites
+        text = p.get('text', '')
+        if 'functionCall' in p: parts.append(_fn_call(p, seen))
+        elif 'executableCode' in p or 'codeExecutionResult' in p: parts.append(ToolResult(text=text, raw=p))
+        elif p.get('thought'): parts.append(Thinking(text, raw=p))
+        else:
+            parts.append(Text(text, citations=cites, raw=p))
+            cites = None
     return parts
 
 # %% #3acc9538
@@ -157,8 +151,8 @@ def norm_sse_event(ev, seen=None, **kwargs):
         finish_reason=norm_finish(ev), usage=norm_usage(ev), raw=ev, **kwargs)
 
 # %% #ebd6fdd4
-def delta_index_fn(d, typ, last_typ, last_idx):
-    'Returns accumulation index for current delta and updated last idx'
+def delta_index_fn(raw, part, last_typ, last_idx):
+    "Assign a new index to each part."
     if last_idx is None: return 0,0
     return last_idx + 1, last_idx + 1
 
