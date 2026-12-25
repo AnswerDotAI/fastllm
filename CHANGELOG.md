@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.105
+
+### Bug Fixes
+
+- Preserve multipart Anthropic system prompts and explicit cache durations ([#165](https://github.com/AnswerDotAI/fastllm/pull/165)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.104
 
 ### Breaking Changes
