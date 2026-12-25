@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.103
+
+### Bug Fixes
+
+- Keep streamed tool calls paired with their results ([#163](https://github.com/AnswerDotAI/fastllm/pull/163)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.102
 
 ### Bug Fixes
