@@ -355,10 +355,8 @@ def denorm_tool_schs(tools):
 def denorm_tool_choice(v):
     "Map canonical tool_choice to Gemini toolConfig."
     if v is None: return None
-    if v in ('auto',):                    return {'functionCallingConfig': {'mode': 'AUTO'}}
-    if v in ('required', 'any', 'force'): return {'functionCallingConfig': {'mode': 'ANY'}}
-    if v in ('none', 'off', 'disabled'):  return {'functionCallingConfig': {'mode': 'NONE'}}
-    return {'functionCallingConfig': {'mode': 'ANY', 'allowedFunctionNames': [v]}}
+    if mode := tool_mode(v, 'any'): return {'functionCallingConfig': {'mode':mode.upper()}}
+    return {'functionCallingConfig': {'mode': 'ANY', 'allowedFunctionNames': [tool_choice_name(v)]}}
 
 # %% #310f1e75
 _gem_think_budgets = dict(minimal=128, low=1024, medium=2048, high=4096)

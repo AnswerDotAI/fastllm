@@ -178,10 +178,9 @@ def denorm_tool_schs(tools):
 # %% #659fdab9
 def denorm_tool_choice(v):
     "Map canonical tool_choice to OpenAI Chat format."
-    _tc_modes = {'auto', 'required', 'any', 'force', 'none', 'off', 'disabled'}
     if v is None: return None
-    if v in _tc_modes: return v if v in ('auto','none','required') else dict(any='required', force='required', off='none', disabled='none')[v]
-    return {'type': 'function', 'function': {'name': v}}
+    if mode := tool_mode(v): return mode
+    return {'type': 'function', 'function': {'name': tool_choice_name(v)}}
 
 # %% #02ba4ab7
 def denorm_reasoning(v): 
@@ -208,8 +207,7 @@ def denorm_audio(p):
 
 # %% #e2cd77ad
 def denorm_file(p):
-    if not data_url(p.text): raise ValueError("OpenAI Chat file input requires a base64 data URL, not URLs")
-    part = resp_part(p)
+    if 'file_data' not in (part := resp_part(p)): raise ValueError("OpenAI Chat file input requires a base64 data URL, not URLs")
     return dict(type='file', file={k:part[k] for k in ('file_data', 'filename')})
 
 # %% #d2f55686

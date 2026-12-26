@@ -22,11 +22,11 @@ from fastcore.utils import *
 from fastcore.funccall import call_func_async, get_schema
 from fasttransport.errors import APIError
 
-from .acomplete import acomplete
+from .acomplete import _start_completion
 from .types import UsageStats
 from .streaming import Status, astream_with_complete
-from aidialog.msg_parts import (Msg, Text, Refusal, Thinking, ToolUse, ToolResult, InputImage, InputVideo, InputFile,
-    Completion, MdStr, tool_text, msg2dict, dict2msg, mk_part)
+from aidialog.msg_parts import (Msg, Text, Refusal, Thinking, ToolUse, ToolResult, resp_text_types,
+    Completion, MdStr, tool_text, msg2dict, dict2msg, from_resp_parts)
 
 # %% #f904c16f
 class ResponsesError(Exception):
@@ -42,24 +42,15 @@ def _input_items(items):
         if not isinstance(item, dict): raise ResponsesError('input items and content parts must be objects', param='input')
         yield item
 
-_text_types = ('input_text', 'output_text', 'text')
 def _msg_parts(content):
     if isinstance(content, str): return [Text(content)]
-    parts = []
-    for o in _input_items(content):
-        typ,cc = o.get('type'),o.get('cache_control')
-        if typ in _text_types: parts.append(Text(o.get('text', ''), cache_control=cc))
-        elif typ == 'input_image': parts.append(InputImage(o.get('image_url'), cache_control=cc))
-        elif typ == 'input_video': parts.append(InputVideo(o.get('video_url'), cache_control=cc))
-        elif typ == 'input_file': parts.append(InputFile(o.get('file_url') or o.get('file_data'), cache_control=cc))
-        elif typ == 'input_audio': parts.append(mk_part(**o))
-        else: raise ResponsesError(f'Unsupported message content type: {typ}', param='input')
-    return parts
+    try: return from_resp_parts(_input_items(content))
+    except ValueError as e: raise ResponsesError(str(e), param='input') from e
 
 # %% #21432ba9
 def _text_content(content):
     if isinstance(content, str): return content
-    return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in _text_types)
+    return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in resp_text_types)
 
 def _call_args(args):
     if not isinstance(args, str) or not args: return args or {}
@@ -189,10 +180,14 @@ class ResponseTurn(BasicRepr):
         if server_tools is None: self.server_tools = {}
         if call_kwargs is None: self.call_kwargs = {}
         reasoning = body.get('reasoning') or {}
+        choice = body.get('tool_choice')
+        if isinstance(choice, dict):
+            if choice.get('type')!='function': raise ResponsesError("tool_choice objects must have type 'function'", param='tool_choice')
+            if not isinstance(name := choice.get('name'), str) or not name: raise ResponsesError('Function name required', param='tool_choice')
         tools = list(body.get('tools') or []) + [dict(type='function', **get_schema(f, pname='parameters')) for f in self.server_tools.values()]
         instructions = '\n\n'.join(filter(None, [body.get('instructions'), system])) or None
         self.provider_kwargs = dict(model=body['model'], system=instructions, tools=tools or None,
-            prompt_cache_key=body['prompt_cache_key'], tool_choice=body.get('tool_choice'), parallel_tool_calls=body.get('parallel_tool_calls', True),
+            prompt_cache_key=body['prompt_cache_key'], tool_choice=choice, parallel_tool_calls=body.get('parallel_tool_calls', True),
             reasoning_effort=reasoning.get('effort'), max_tokens=body.get('max_output_tokens'), temperature=body.get('temperature'),
             cache_idxs=body.get('cache_idxs'), ttl=body.get('ttl'), web_search_options=body.get('web_search_options'))
         self._set_input(previous, history, new_msgs)
@@ -229,12 +224,7 @@ class AsyncResponses:
 @patch
 async def call(self:AsyncResponses, turn):
     "Start a provider stream, waiting for its first chunk before returning"
-    stream = await acomplete(turn.provider_messages, stream=True, **turn.provider_kwargs, **turn.call_kwargs)
-    first = await anext(stream)
-    async def _rest():
-        yield first
-        async for o in stream: yield o
-    return _rest()
+    return await _start_completion(turn.provider_messages, stream=True, **turn.provider_kwargs, **turn.call_kwargs)
 
 
 # %% #4f424285
@@ -250,7 +240,7 @@ def state(self:ResponseTurn, comp, results=()):
 def server_turn(self:ResponseTurn, state):
     "Continue the same public response with the host's results, the last message in `state.history`."
     turn = copy.copy(self)
-    turn.provider_kwargs = self.provider_kwargs.copy()
+    turn.provider_kwargs = self.provider_kwargs | dict(tool_choice=None)
     turn._set_input(state, state.history, [state.history[-1]])
     return turn
 
@@ -372,6 +362,7 @@ def close_thinking(self:_ResponseStream):
 # %% #7086fbeb
 @patch
 def part_events(self:_ResponseStream, part):
+    if isinstance(part, Status): return []
     if isinstance(part, Thinking): return self.thinking_events(part)
     events = self.close_thinking()
     if isinstance(part, Refusal): part = Text(part.text)
@@ -424,8 +415,7 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
         while True:
             parts = astream_with_complete(stream if stream is not None else await self.call(turn))
             async for part in parts:
-                if not isinstance(part, Status):
-                    for event in sse.part_events(part): yield event
+                for event in sse.part_events(part): yield event
             comp = parts.value
             stream = None
             if comp.usage is None: stats = None
@@ -450,24 +440,25 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
 @patch
 def serve(self:AsyncResponses, turn, finalize=None, stream=None, timeout=None):
     "The frames of `events`, from a task that outlives its reader, so a disconnected client still gets its turn finalized"
-    q,closed = asyncio.Queue(),False
+    q = asyncio.Queue()
     async def _run():
+        sent = 0
         try:
             async with asyncio.timeout(timeout):
                 async for frame in self.events(turn, finalize=finalize, stream=stream):
-                    if not closed: q.put_nowait(frame)
+                    if q is not None: q.put_nowait(frame)
+                    sent += 1
         except TimeoutError:
-            if not closed: q.put_nowait(response_event('error', 0, code='timeout', message=f'turn exceeded {timeout}s', param=None))
+            if q is not None: q.put_nowait(response_event('error', sent, code='timeout', message=f'turn exceeded {timeout}s', param=None))
         finally:
-            if not closed: q.put_nowait(None)
+            if q is not None: q.put_nowait(None)
     t = asyncio.create_task(_run())
     self.tasks.add(t)
     t.add_done_callback(self.tasks.discard)
     async def _frames():
-        nonlocal closed
+        nonlocal q
         try:
             while (frame := await q.get()) is not None: yield frame
         finally:
-            closed = True
-            while not q.empty(): q.get_nowait()
+            q = None
     return _frames()

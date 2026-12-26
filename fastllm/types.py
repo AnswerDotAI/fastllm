@@ -12,10 +12,11 @@ __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_
            'muse_contrib', 'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm',
            'dsflash', 'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing',
            'effort_codes', 'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'tool_finish',
-           'APIRegistry', 'mk_completion', 'rebuild_parts', 'fn_schema', 'payload_kwargs', 'provider_req',
-           'get_api_key', 'resize_b64', 'model_prices_meta', 'infer_api_name', 'get_model_meta', 'register_model_info',
-           'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort', 'effort_kwargs', 'register_sub_model',
-           'find_models', 'get_model_pricing', 'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
+           'APIRegistry', 'mk_completion', 'rebuild_parts', 'fn_schema', 'tool_mode', 'tool_choice_name',
+           'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64', 'model_prices_meta', 'infer_api_name',
+           'get_model_meta', 'register_model_info', 'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort',
+           'effort_kwargs', 'register_sub_model', 'find_models', 'get_model_pricing', 'approx_pricing',
+           'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
 
 # %% #b4d047fd
 import httpx2, base64, io
@@ -151,6 +152,16 @@ def fn_schema(t):
         return t.get('name',''), t.get('description',''), t.get('parameters', t.get('input_schema',{}))
     return None
 
+def tool_mode(choice, required='required'):
+    "Map a tool choice to a provider mode, or return None for a named tool."
+    if choice=='auto': return 'auto'
+    if choice in ('required','any','force'): return required
+    if choice in ('none','off','disabled'): return 'none'
+
+def tool_choice_name(choice):
+    "The chosen function's name. A structured choice may name a function called e.g. `auto`."
+    return choice['name'] if isinstance(choice, dict) else choice
+
 # %% #28c698fe
 def payload_kwargs(msgs, model, stream=False, system=None, max_tokens=None, temperature=None, tools=None, tool_choice=None,
     parallel_tool_calls=None, previous_response_id=None, prompt_cache_key=None, reasoning_effort=None, web_search_options=None,
@@ -186,7 +197,7 @@ def get_api_key(api_key, default):
 def resize_b64(b64, max_sz):
     "Resize a base64 image data to a max long edge, preserving aspect ratio."
     img = PImg.open(io.BytesIO(base64.b64decode(b64)))
-    if max(img.size) < max_sz: return b64
+    if max(img.size) <= max_sz: return b64
     img.thumbnail((max_sz,max_sz), PImg.Resampling.LANCZOS)
     fmt = (img.format or 'PNG').upper()
     if fmt=='JPG': fmt = 'JPEG'
