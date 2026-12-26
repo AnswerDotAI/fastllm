@@ -6,7 +6,7 @@ Docs: https://AnswerDotAI.github.io/fastllm/streaming.md"""
 
 # %% auto #0
 __all__ = ['Delta', 'norm_and_yield', 'PrintStream', 'PartAccum', 'FenceToolStop', 'stop_and_trim', 'stop_sequences', 'Status',
-           'mk_acollect_stream']
+           'mk_acollect_stream', 'astream_with_complete']
 
 # %% #0df5c926
 import json,copy
@@ -181,3 +181,12 @@ async def mk_acollect_stream(it, index_fn, model=None, api_name=None, vendor_nam
     yield Completion(model,
         message=Msg(role='assistant', content=parts, raw=api.collate_raw(deltas) if api else None, raw_api=api and api.raw_api),
         finish_reason=tool_finish(fin, parts), usage=usg, api_name=api_name, vendor_name=vendor_name, raw={'deltas': deltas})
+
+@save_iter
+async def astream_with_complete(self, agen, postproc=noop):
+    "Yield each postprocessed part and keep the provider's final `Completion` in `value`."
+    self.value = None
+    async for chunk in agen:
+        if isinstance(chunk, Completion): self.value = chunk
+        else: yield postproc(chunk)
+    if self.value is None: raise APIError('Provider stream ended without a completion')

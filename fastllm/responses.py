@@ -24,7 +24,7 @@ from fasttransport.errors import APIError
 
 from .acomplete import acomplete
 from .types import UsageStats
-from .streaming import Status
+from .streaming import Status, astream_with_complete
 from aidialog.msg_parts import (Msg, Text, Refusal, Thinking, ToolUse, ToolResult, InputImage, InputVideo, InputFile,
     Completion, MdStr, tool_text, msg2dict, dict2msg, mk_part)
 
@@ -422,12 +422,11 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
     yield sse.event('response.created', response=response)
     try:
         while True:
-            comp = None
-            async for part in (stream if stream is not None else await self.call(turn)):
-                if isinstance(part, Completion): comp = part
-                elif not isinstance(part, Status):
+            parts = astream_with_complete(stream if stream is not None else await self.call(turn))
+            async for part in parts:
+                if not isinstance(part, Status):
                     for event in sse.part_events(part): yield event
-            if comp is None: raise APIError('Provider stream ended without a completion')
+            comp = parts.value
             stream = None
             if comp.usage is None: stats = None
             elif stats is not None: stats += UsageStats.from_response(comp)
