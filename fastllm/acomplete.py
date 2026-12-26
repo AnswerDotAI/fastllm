@@ -185,8 +185,7 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
         if levels := effort_levels(get_model_info(model, info_vendor)): kwargs |= effort_kwargs(model, eff, info_vendor, levels=levels)
     api = api_registry[api_name]
     if previous_response_id is not None:
-        if not getattr(api, 'supports_previous_response_id', False):
-            raise ValueError('previous_response_id is not supported by this transport')
+        if not getattr(api, 'supports_previous_response_id', False): raise ValueError('previous_response_id is not supported by this transport')
         kwargs['previous_response_id'] = previous_response_id
     body = build_payload(msgs, send_model, api_name=api_name, vendor_name=vendor_name, stream=req_stream, **kwargs) | ifnone(xtra_body, {})
     if cli is not None:
@@ -207,6 +206,17 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
         async for o in api.acollect_stream(resp, model=model, vendor_name=info_vendor, stop_callables=stop_callables): yield o
     result = errors.retry_model_stream(_mk_gen, retries, retry_delay)
     if stream: return result
-    async for completion in result: pass  # streaming-only backends: drain for the completion
-    return completion
+    parts = astream_with_complete(result)
+    async for _ in parts: pass
+    return parts.value
+
+async def _start_completion(msgs, model, *, stream, **kwargs):
+    "Open one completion and surface initial errors before returning the iterator."
+    res = await acomplete(msgs, model, stream=stream, **kwargs)
+    if not stream: return to_aiter([res])
+    first = await anext(res)
+    async def items():
+        yield first
+        async for part in res: yield part
+    return items()
 

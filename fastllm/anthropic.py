@@ -252,10 +252,8 @@ def denorm_tool_schs(tools):
 def denorm_tool_choice(v):
     "Map canonical tool_choice to Anthropic format."
     if v is None: return None
-    if v in ('auto',):                    return {'type': 'auto'}
-    if v in ('required', 'any', 'force'): return {'type': 'any'}
-    if v in ('none', 'off', 'disabled'):  return {'type': 'none'}
-    return {'type': 'tool', 'name': v}
+    if mode := tool_mode(v, 'any'): return {'type':mode}
+    return {'type': 'tool', 'name': tool_choice_name(v)}
 
 # %% #310f1e75
 def denorm_reasoning(v, vendor_name=None):
@@ -338,7 +336,9 @@ def apply_cache_idxs(
 @delegates(payload_kwargs)
 def mk_payload(msgs, model, vendor_name=None, **kwargs):
     max_tokens = kwargs.get('max_tokens')
-    if max_tokens is None: max_tokens = get_model_info(model, 'anthropic').get('max_output_tokens') or 1024
+    if max_tokens is None:
+        vendor = 'anthropic' if vendor_name in (None, 'custom') else vendor_name
+        max_tokens = get_model_info(model, vendor).get('max_output_tokens') or 1024
     payload = dict(model=model, messages=denorm_msgs(msgs), max_tokens=max_tokens)
     if kwargs.get('stream'):                payload['stream'] = True
     if sp:=kwargs.get('system'):            payload['system'] = denorm_system(sp)

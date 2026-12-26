@@ -228,10 +228,9 @@ def denorm_tool_schs(tools):
 # %% #a6bc189c
 def denorm_tool_choice(v):
     "Map canonical tool_choice to OpenAI Responses format."
-    _tc_modes = {'auto', 'required', 'any', 'force', 'none', 'off', 'disabled'}
     if v is None: return None
-    if v in _tc_modes: return v if v in ('auto','none','required') else dict(auto='auto', any='required', force='required', off='none', disabled='none')[v]
-    return {'type': 'function', 'name': v}
+    if mode := tool_mode(v): return mode
+    return {'type': 'function', 'name': tool_choice_name(v)}
 
 # %% #b1dcf1d3
 def denorm_reasoning(v):
@@ -276,7 +275,7 @@ def mk_payload(msgs, model, vendor_name=None, proxy=False, **kwargs):
     if rid:=kwargs.get('previous_response_id'): payload['previous_response_id'] = rid
     if key:=kwargs.get('prompt_cache_key'): payload['prompt_cache_key'] = key
     if (ptc:=kwargs.get('parallel_tool_calls')) is not None: payload['parallel_tool_calls'] = ptc
-    if thk:=kwargs.get('reasoning_effort'): payload['reasoning'] = denorm_reasoning(thk)
+    if (thk:=kwargs.get('reasoning_effort')) is not None: payload['reasoning'] = denorm_reasoning(thk)
     if (wopts:=kwargs.get('web_search_options')) is not None:  payload.setdefault('tools', []).append(denorm_web_search(wopts))
     if (temp:=kwargs.get('temperature')) is not None and model != 'gpt-6-astra' and vendor_name != 'codex': payload['temperature'] = temp
     if vendor_name == 'codex': payload['store'] = False

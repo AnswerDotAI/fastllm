@@ -20,7 +20,7 @@ from aidialog.msg_parts import (Msg, Part, Text, Thinking, ToolUse, ToolResult, 
     StopResponse, ToolResponse, display_list, hist2fmt, mk_result_fence, split_fence_msgs, extract_fence_call,
     trunc_str, Completion, mk_msg, mk_msgs, part_txt)
 from .acomplete import *
-from .acomplete import _resolve_target
+from .acomplete import _resolve_target, _start_completion
 from .streaming import FenceToolStop, stop_sequences, astream_with_complete
 
 # %% #48c78e48
@@ -46,7 +46,8 @@ def cite_footnote(citations):
 # %% #2680479a
 def postproc(chunk):
     'Convert Anthropic citations into hyperlink text'
-    if isinstance(chunk, Text) and chunk.citations: return Text(cite_footnote(chunk.citations))
+    if isinstance(chunk, Text) and not chunk.text and chunk.citations:
+        if links := cite_footnote(chunk.citations): return Text(links)
     return chunk
 
 # %% #ee4fb755
@@ -90,15 +91,12 @@ async def structured(
     v,mn = split_vendor(m)
     forced = get_model_info(mn, kwargs.get('vendor_name') or v).get('supports_forced_tool_use', True)
     if not forced: sp = f"{part_txt(sp)}\n\nAnswer by calling the `{name}` tool.".strip()
-    r = await acomplete(msgs, m, system=sp, tools=[t], tool_choice=name if forced else 'auto', **kwargs)
+    r = await acomplete(msgs, m, system=sp, tools=[t], tool_choice=dict(type='function', name=name) if forced else 'auto', **kwargs)
     if not r.tool_calls: raise ValueError(f"{m} answered without calling `{name}`")
     args = r.tool_calls[0].arguments
     try: inspect.signature(tool).bind(**args)
     except TypeError as e: raise TypeError(f"{m} called `{name}` with arguments that don't fit it ({e}): {args}") from None
     return tool(**args)
-
-# %% #1fe8a9bc
-def _has_search(info): return bool(info.get('search_context_cost_per_query') or info.get('supports_web_search'))
 
 # %% #2d78087b
 effort = AttrDict({o[0]:o for o in ('none','low','medium','high')})
@@ -154,12 +152,6 @@ class AsyncChat:
         if prompt_cache_key is None: prompt_cache_key = secrets.token_hex(16)
         store_attr()
     
-    def _prep_msg(self, msg=None):
-        "Prepare the system prompt and messages list for the API call"
-        if msg: self.hist = self.hist+[msg]
-        self.hist = mk_msgs(self.hist)
-        return self.sp, self.hist
-    
     def _track(self, res):
         u = UsageStats.from_response(res)
         u.cost *= (1 + self.markup)
@@ -172,7 +164,7 @@ def _prep_call(self:AsyncChat, search=None, think=None, max_tokens=None, **kwarg
     "Prepare model info, search, and provider kwargs for a completion call"
     model_info = get_model_info(self.model, self.vendor_name)
     if max_tokens is None: max_tokens = ifnone(model_info.get('max_output_tokens'), 32_000)
-    if _has_search(model_info) and (s:=ifnone(search,self.search)):
+    if model_info.get('supports_web_search') and (s:=ifnone(search,self.search)):
         if 'web_search_options' not in kwargs: kwargs['web_search_options'] = {}
         kwargs['web_search_options']['search_context_size'] = effort[s]
         if self.vendor_name == 'codex': kwargs['web_search_options']['type'] = 'web_search'
@@ -206,27 +198,19 @@ def _short_results(msgs, tmsg):
 @patch
 async def _complete(self:AsyncChat, msgs, params, tmsg):
     "Retry only a tool follow-up rejected before the first item."
-    async def attempt(messages):
-        res = await acomplete(messages, self.model, **params)
-        if params['stream']:
-            async for o in res: yield o
-        else: yield res
-
-    items = attempt(msgs)
-    try: first = await anext(items)
+    try: return await _start_completion(msgs, self.model, **params)
     except ContextWindowExceededError:
         if tmsg is None: raise
         params.update(tool_choice='none', web_search_options=None)
-        items = attempt(_short_results(msgs, tmsg))
-    else: yield first
-    async for o in items: yield o
+        return await _start_completion(_short_results(msgs, tmsg), self.model, **params)
 
 @patch
 @delegates(acomplete)
 async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kwargs):
     "Run the model and its tools until the turn ends."
     offset,tmsg = 0,None
-    system,hist = self._prep_msg(msg)
+    hist = self.hist = mk_msgs(self.hist+[msg] if msg else self.hist)
+    tool_choice = tool_mode(tool_choice) or tool_choice
     names = _tool_names(self.tool_schemas)
     langs = _active_fence_langs(names)
     for step in range(t.max_steps+1):
@@ -235,13 +219,13 @@ async def _call(self:AsyncChat, t, msg=None, search=None, tool_choice=None, **kw
             if step and t.final_prompt is not None: hist.append(mk_msg(t.final_prompt))
         msgs = split_fence_msgs(hist[offset:] if self.response_id else hist)
         if self.tool_reminder: _inject_tool_reminder(msgs, self.tool_reminder)
-        params = self._prep_call(search, t.think, t.max_tokens, system=system, stream=t.stream,
+        params = self._prep_call(search, t.think, t.max_tokens, system=self.sp, stream=t.stream,
             tool_choice=tool_choice, temperature=None if t.think else ifnone(t.temp,self.temp), **kwargs)
         if langs and tool_choice!='none':
             stops = L(params.get('stop_callables'))
             if not any(isinstance(s, FenceToolStop) for s in stops): params['stop_callables'] = stops + [FenceToolStop(langs)]
 
-        parts = astream_with_complete(self._complete(msgs, params, tmsg), postproc)
+        parts = astream_with_complete(await self._complete(msgs, params, tmsg), postproc)
         async for p in parts:
             if isinstance(p, Thinking) and self.showthink: p.showthink = True
             yield p

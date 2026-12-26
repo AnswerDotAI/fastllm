@@ -24,8 +24,7 @@ SKEW_SECS = 60
 # %% #2008472d
 def jwt_claims(token):
     "The payload of JWT `token`, decoded without verification"
-    payload = token.split('.')[1]
-    return json.loads(base64.urlsafe_b64decode(payload + '='*(-len(payload)%4)))
+    return json.loads(b64url_decode(token.split('.')[1]))
 
 # %% #fdba8e96
 def mk_jwt(**claims):
