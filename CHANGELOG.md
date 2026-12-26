@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.109
+
+### Bug Fixes
+
+- Stop forcing a host tool after it has run ([#169](https://github.com/AnswerDotAI/fastllm/pull/169)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.108
 
 ### Bug Fixes
