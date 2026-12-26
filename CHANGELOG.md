@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.108
+
+### Bug Fixes
+
+- Report provider streams that end without a completion ([#168](https://github.com/AnswerDotAI/fastllm/pull/168)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.107
 
 ### New Features
