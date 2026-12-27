@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.110
+
+### Breaking Changes
+
+- Preserve streamed part order and price Gemini continuations per request ([#170](https://github.com/AnswerDotAI/fastllm/pull/170)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.109
 
 ### Bug Fixes
