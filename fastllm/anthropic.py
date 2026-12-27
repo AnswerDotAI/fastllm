@@ -18,7 +18,7 @@ from fastcore.meta import *
 from fasttransport.errors import api_error_from_event
 
 from .types import *
-from aidialog.msg_parts import (MdStr, Part, PartType, mk_part, Msg, Completion, Text, Thinking, ToolUse, ToolResult, tool_text,
+from aidialog.msg_parts import (MdStr, Part, PartType, mk_part, Msg, Completion, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text,
     InputImage, InputAudio, InputVideo, InputFile, data_url)
 from .streaming import *
 from .streaming import mk_acollect_stream
@@ -114,31 +114,27 @@ def norm_tr_parts(content):
 # %% #a3869e31
 def norm_sse_event(ev, **kwargs):
     typ = ev.get("type")
-    text, thinking, tcs, citations = None, None, [], None
+    p = None
     if typ == "content_block_start":
-        cb = ev.get("content_block", {})
-        if tc := norm_tool_call(cb):
-            if not tc.arguments: tc.arguments = {'_delta': ''}
-            tcs = [tc]
+        p = norm_tool_call(ev.get("content_block", {}))
+        if p and not p.arguments: p.arguments = ''
     elif typ == "content_block_delta":
-        d = ev.get("delta", {})
-        dtyp = d.get("type")
-        if   dtyp == "text_delta": text = d.get("text")
-        elif dtyp == "thinking_delta": thinking = d.get("thinking")
-        elif dtyp == "input_json_delta":
-            tcs = [ToolUse(id=str(ev.get("index", "")), name="", arguments={"_delta": d.get("partial_json", '')})]
-        elif dtyp == "citations_delta": citations = [_url_cite(c) for c in listify(d.get('citation', [])) if c.get('url')]
-    elif typ == "content_block_stop":
-        tcs = [ToolUse(id=str(ev.get("index", "")), name="", arguments={"_done": True})]
+        d = ev['delta']
+        dtyp = d['type']
+        if dtyp == "text_delta" and d['text']: p = Text(d['text'])
+        elif dtyp == "thinking_delta" and d['thinking']: p = Thinking(d['thinking'])
+        elif dtyp == "input_json_delta": p = ToolUse(arguments=d['partial_json'])
+        elif dtyp == "citations_delta":
+            if cites := [_url_cite(c) for c in listify(d.get('citation')) if c.get('url')]: p = Text('', citations=cites)
+    elif typ == "content_block_stop": return Delta(end_index=ev['index'], raw=ev, **kwargs)
     elif typ == "message_delta":
         d = ev['delta']
-        details = d.get('stop_details') or {}
-        refusal = None
         if d.get('stop_reason')=='refusal':
-            refusal = ': '.join(filter(None, [details.get('category'), details.get('explanation')])) or 'Request refused.'
-        return Delta(refusal=refusal, finish_reason=norm_finish(d), usage=norm_usage(ev), raw=ev, **kwargs)
+            details = d.get('stop_details') or {}
+            p = Refusal(': '.join(filter(None, [details.get('category'), details.get('explanation')])) or 'Request refused.')
+        return Delta(p, finish_reason=norm_finish(d), usage=norm_usage(ev), raw=ev, **kwargs)
     elif typ == "error": raise api_error_from_event(ev)
-    return Delta(text=text, thinking=thinking, tool_calls=tcs, citations=citations, raw=ev, **kwargs)
+    return Delta(p, raw=ev, **kwargs)
 
 # %% #33cd3bd3
 def delta_index_fn(raw, part, last_typ, last_idx):
@@ -370,4 +366,5 @@ def cost(usage, m):
 # %% #f7c0b989
 api_registry.register('anthropic', norm_tool_calls=norm_tool_calls, norm_parts=norm_parts, norm_finish=norm_finish, norm_usage=norm_usage,
     finalize_usage=finalize_usage, raw_msg=raw_msg, collate_raw=collate_raw, acollect_stream=acollect_stream, mk_payload=mk_payload,
+    raw_calls=lambda raw: [(b, 'id') for b in raw.get('content') or [] if b.get('type') == 'tool_use'],
     cost=cost, get_hdrs=get_hdrs, protocol_headers=_protocol_headers, prep_cache=apply_cache_idxs, endpoint='/v1/messages')
