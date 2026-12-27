@@ -12,15 +12,15 @@ __all__ = ['FinishReason', 'api_registry', 'vendor_auth', 'vendor_hdrs', 'model_
            'muse_contrib', 'muse_ember', 'muse', 'muse_wonder', 'muses', 'qwen', 'minimax', 'kimi', 'glmflash', 'glm',
            'dsflash', 'fw_models', 'model_aliases', 'model_info_registry', 'modern_llm', 'flash_pricing',
            'effort_codes', 'mimo_flash', 'mimo_pro', 'codex_pricing', 'Usage', 'UsageStats', 'tool_finish',
-           'APIRegistry', 'mk_completion', 'rebuild_parts', 'fn_schema', 'tool_mode', 'tool_choice_name',
-           'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64', 'model_prices_meta', 'infer_api_name',
-           'get_model_meta', 'register_model_info', 'get_model_info', 'effort_code', 'effort_levels', 'resolve_effort',
-           'effort_kwargs', 'register_sub_model', 'find_models', 'get_model_pricing', 'approx_pricing',
-           'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
+           'APIRegistry', 'sync_raw_call_ids', 'mk_completion', 'rebuild_parts', 'fn_schema', 'tool_mode',
+           'tool_choice_name', 'payload_kwargs', 'provider_req', 'get_api_key', 'resize_b64', 'model_prices_meta',
+           'infer_api_name', 'get_model_meta', 'register_model_info', 'get_model_info', 'effort_code', 'effort_levels',
+           'resolve_effort', 'effort_kwargs', 'register_sub_model', 'find_models', 'get_model_pricing',
+           'approx_pricing', 'is_deepseek_peak_hour', 'price_tier', 'tier_rate']
 
 # %% #b4d047fd
 import httpx2, base64, io
-import fasttransport.errors  # patches httpx2 exceptions with .api_error(), which provider_req relies on
+from copy import deepcopy
 from importlib.metadata import entry_points
 from datetime import datetime, timezone
 from fastcore.utils import *
@@ -104,10 +104,12 @@ class APIRegistry(dict):
         raw_msg=noop, # The provider message to keep as `Msg.raw`, from a whole response
         collate_raw=noop, # The provider message to keep as `Msg.raw`, from streamed deltas
         raw_api=None, # API whose wire format `raw_msg` and `collate_raw` produce; default `name`
+        raw_calls=None, # Map a replay message to its client calls as (dict, ID key) pairs in order
         **kwargs # The API's other functions, such as `norm_parts` and `mk_payload`
     ):
         "Register API `name` with the functions that build its requests and normalize its responses"
-        self[name] = SimpleNamespace(finalize_usage=finalize_usage, raw_msg=raw_msg, collate_raw=collate_raw, raw_api=raw_api or name, **kwargs)
+        self[name] = SimpleNamespace(finalize_usage=finalize_usage, raw_msg=raw_msg, collate_raw=collate_raw,
+            raw_api=raw_api or name, raw_calls=raw_calls, **kwargs)
     def _load(self, name):
         "Import the plugin providing api `name` from the `fastllm.apis` entry-point group; its import registers the api."
         if self._eps is None: self._eps = {o.name:o for o in entry_points(group='fastllm.apis')}
@@ -126,12 +128,21 @@ vendor_auth = {}
 vendor_hdrs = {}
 
 # %% #d58a5f96
+def sync_raw_call_ids(msg):
+    "Align the provider's replay IDs with the client calls in `msg`, without changing the original response."
+    if not msg.raw or not (entries := getattr(api_registry.get(msg.raw_api), 'raw_calls', None)): return
+    ids = [p.id for p in msg.content if isinstance(p, ToolUse) and not p.server]
+    if ids and any(d.get(k) != cid for (d,k),cid in zip(entries(msg.raw), ids)):
+        msg.raw = deepcopy(msg.raw)
+        for (d,k),cid in zip(entries(msg.raw), ids): d[k] = cid
+
 def mk_completion(resp, model, api_name, vendor_name):
     "Normalize an api response into Completion."
     resp = obj2dict(resp)
     api = api_registry[api_name]
     parts = api.norm_parts(resp)
     msg = Msg('assistant', parts, raw=api.raw_msg(resp), raw_api=api.raw_api)
+    sync_raw_call_ids(msg)
     usg = api.finalize_usage(api.norm_usage(resp), parts)
     res = Completion(model, msg, usage=usg, api_name=api_name, vendor_name=vendor_name, raw=resp)
     res.finish_reason = api.norm_finish(resp, res.tool_calls)
@@ -177,15 +188,8 @@ async def provider_req(
     headers=None, # Extra headers for this request
 ):
     "POST `body` to `path` on `cli`: the decoded response, or an async generator of SSE event dictionaries when `stream`"
-    req = dict(method='POST', url=cli._url(path), params=params, json=body, headers=headers)
-    if not stream:
-        try: return dict2obj(await cli.transport.request(**req))
-        except (httpx2.HTTPStatusError, httpx2.RequestError) as e: raise e.api_error() from e
-    async def _events():
-        try:
-            async for ev in cli.transport.stream(**req): yield ev
-        except (httpx2.HTTPStatusError, httpx2.RequestError) as e: raise e.api_error() from e
-    return _events()
+    result = await cli.request('POST', path, json=body, params=params, headers=headers, stream=stream)
+    return result if stream else dict2obj(result)
 
 # %% #c2a2cb49
 def get_api_key(api_key, default):

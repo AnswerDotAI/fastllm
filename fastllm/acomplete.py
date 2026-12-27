@@ -52,26 +52,35 @@ def split_vendor(model):
         if v in vendor_mapping or v in api_registry: return v, m
     return None, model
 
-def resolve_model(model):
-    "Resolve a `fastllm.types` short model name, with optional vendor prefix, to its full model name."
-    if not model: return model
-    vendor, name = split_vendor(model)
-    resolved = model_aliases.get(name, name)
-    return f'{vendor}/{resolved}' if vendor else resolved
-
 def _resolve_target(model, api_name, vendor_name, base_url=None):
-    if not (api_name or vendor_name or base_url):
-        v, m = split_vendor(model)
-        if v in vendor_mapping: vendor_name, model = v, m
-        elif v: api_name, model = v, m  # a registered transport api (e.g. claude_code): not an HTTP vendor
-    return model, api_name, vendor_name
+    if base_url: return model, api_name, vendor_name
+    if not (api_name or vendor_name):
+        v,model = split_vendor(model)
+        if v in vendor_mapping: vendor_name = v
+        elif v: api_name = v
+    return model_aliases.get(model, model), api_name, vendor_name
+
+def resolve_model(model):
+    "Resolve a `fastllm.types` short model name, retaining a recognized vendor or API prefix."
+    name,api,vendor = _resolve_target(model, None, None)
+    return f'{vendor or api}/{name}' if vendor or api else name
 
 # %% #79075d95
-def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout, http_client):
+_timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
+
+def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout, http_client=None):
+    "The HTTP client and route, optional proxy model and target vendor for pricing."
     err_msg = f"pass a vendor ({', '.join(vendor_mapping)}) or `api_name`, `base_url` and `api_key`"
-    if not (vendor_name or base_url): vendor_name = api_name or infer_api_name(model)
+    target = vendor_name or (model and infer_api_name(model))
+    if not base_url: vendor_name = vendor_name or api_name or target
+    if vendor_name and vendor_name not in vendor_mapping: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
+    direct = base_url or api_key or oauth_token or api_name not in (None, 'openai')
+    proxy_model = None
+    proxy = None if direct else os.getenv('FASTLLM_RESPONSES_URL')
+    if proxy and not (target and os.getenv(vendor_mapping[target][2])):
+        proxy_model = f'{target}/{model}' if target and model and not model.startswith(f'{target}/') else model
+        base_url,api_name,vendor_name = proxy,'openai',None
     if vendor_name:
-        if vendor_name not in vendor_mapping: raise ValueError(f"Unknown vendor '{vendor_name}', {err_msg}")
         api_name, url, env_api_nm = vendor_mapping[vendor_name]
         if not (base_url or oauth_token): api_key = get_api_key(api_key, env_api_nm)
         base_url = base_url or url
@@ -79,26 +88,8 @@ def _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtr
     else: raise ValueError(f"Model {model} can't be auto resolved, {err_msg}")
     api = api_registry[api_name]
     headers = api.get_hdrs(api_key, oauth_token) if api_key or oauth_token else getattr(api, 'protocol_headers', {})
-    hdrs = merge(headers, ifnone(xtra_hdrs, {}))
-    cli = AsyncHttpCli(base_url, base_headers=hdrs, client=http_client, timeout=timeout, retries=0)
-    return cli, api_name, vendor_name
-
-_timeout = httpx2.Timeout(connect=30, read=300, write=30, pool=10)
-
-def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs=None, timeout=_timeout, http_client=None):
-    "Return `(client, proxy_model, model, target_vendor)`. For direct requests `proxy_model` is None. The proxy takes a vendor prefix, while the completion and pricing use the resolved model."
-    def direct():
-        client = _mk_client(model, vendor_name, api_name, api_key, oauth_token, base_url, xtra_hdrs, timeout, http_client)
-        return client,None,model,vendor_name
-    if base_url or api_key or oauth_token or (api_name and api_name != 'openai'): return direct()
-    if not (url := os.getenv('FASTLLM_RESPONSES_URL')): return direct()
-    if vendor_name and vendor_name not in vendor_mapping: return direct()
-    resolved = resolve_model(model)
-    target = vendor_name or infer_api_name(resolved)
-    if target in vendor_mapping and os.getenv(vendor_mapping[target][2]): return direct()
-    client = _mk_client(resolved, None, 'openai', None, None, url, xtra_hdrs, timeout, http_client)
-    proxy_model = f'{target}/{resolved}' if target and resolved and not resolved.startswith(f'{target}/') else resolved
-    return client,proxy_model,resolved,target
+    cli = AsyncHttpCli(base_url, base_headers=merge(headers, ifnone(xtra_hdrs, {})), client=http_client, timeout=timeout, retries=0)
+    return (cli,api_name,vendor_name),proxy_model,target if proxy_model and target else vendor_name
 
 def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout, http_client=None):
     model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url)
@@ -154,7 +145,9 @@ def build_payload(msgs, model, api_name=None, vendor_name=None, **kwargs):
     "Prepare canonical messages and build the provider request payload."
     model, api_name, vendor_name = _resolve_target(model, api_name, vendor_name)
     if not api_name: api_name = vendor_mapping[vendor_name][0] if vendor_name in vendor_mapping else infer_api_name(model)
-    api = api_registry[api_name]
+    return _payload(api_registry[api_name], msgs, model, vendor_name, **kwargs)
+
+def _payload(api, msgs, model, vendor_name, **kwargs):
     msgs = _tool_messages(msgs)
     if (prep := getattr(api, 'prep_cache', None)) and (ci := kwargs.get('cache_idxs')):
         msgs, kwargs['system'] = prep(msgs, ci, kwargs.get('system'), kwargs.get('ttl'))
@@ -174,9 +167,7 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
     else:
         auth = vendor_auth.get(vendor_name)
         if auth and not (base_url or api_key or oauth_token or os.getenv(vendor_mapping[vendor_name][2])): api_key = await auth()
-        client,proxy_model,model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, http_client=http_client)
-        cli,api_name,vendor_name = client
-        info_vendor = info_vendor or vendor_name
+        (cli,api_name,vendor_name),proxy_model,info_vendor = _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, http_client=http_client)
         if proxy_model is not None: kwargs['proxy'] = True
 
     send_model = proxy_model or model
@@ -187,7 +178,7 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
     if previous_response_id is not None:
         if not getattr(api, 'supports_previous_response_id', False): raise ValueError('previous_response_id is not supported by this transport')
         kwargs['previous_response_id'] = previous_response_id
-    body = build_payload(msgs, send_model, api_name=api_name, vendor_name=vendor_name, stream=req_stream, **kwargs) | ifnone(xtra_body, {})
+    body = _payload(api, msgs, send_model, vendor_name, stream=req_stream, **kwargs) | ifnone(xtra_body, {})
     if cli is not None:
         headers = xtra_hdrs or {}
         if hk := vendor_hdrs.get(vendor_name): headers = hk(body, headers)
@@ -198,7 +189,7 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
             return await send() if req_stream else await errors.retry_model_call(send, retries, retry_delay)
         if hook := getattr(api, 'request', None): request = partial(hook, request, body, stream=req_stream)
 
-    if defaults.debug_mode: _debug_print(send_model, api_name, vendor_name, body, None if cli is None else cli._url(path))
+    if defaults.debug_mode: _debug_print(send_model, api_name, vendor_name, body, None if cli is None else cli.url(path))
     if not req_stream: return mk_completion(await request(), model=model, api_name=api_name, vendor_name=info_vendor)
 
     async def _mk_gen():

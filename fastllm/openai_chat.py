@@ -8,7 +8,7 @@ Docs: https://AnswerDotAI.github.io/fastllm/oai_chat.md"""
 __all__ = ['api_ns', 'norm_tool_calls', 'norm_finish', 'norm_parts', 'raw_msg', 'norm_sse_event', 'delta_index_fn', 'collate_raw',
            'acollect_stream', 'denorm_user', 'denorm_tool_result', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool',
            'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search',
-           'denorm_system', 'denorm_image', 'denorm_audio', 'denorm_file', 'mk_payload', 'get_hdrs', 'cost']
+           'denorm_system', 'denorm_image', 'denorm_audio', 'denorm_file', 'mk_payload', 'cost', 'get_hdrs']
 
 # %% #493e3606
 import json
@@ -19,10 +19,10 @@ from fasttransport.errors import api_error_from_event
 
 from .types import *
 from aidialog.msg_parts import (Part, PartType, Completion, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text,
-    InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, data_url, resp_part)
+    InputImage, InputAudio, InputVideo, InputFile, sys_text, data_url, resp_part)
 from .streaming import *
 from .streaming import mk_acollect_stream
-from .openai_responses import norm_usage, citation_links
+from .openai_responses import norm_usage, citation_links, get_hdrs, _function_fields
 
 # %% #b4f0e4d0
 def norm_tool_calls(resp, delta=False):
@@ -33,7 +33,7 @@ def norm_tool_calls(resp, delta=False):
     for tc in tcs:
         if not (fn:=tc.get("function")): continue
         raw  = {k:v for k,v in tc.items() if k not in ("id","function")}
-        args = json.loads(fn.get("arguments")) if not delta else {'_delta': fn.get("arguments")}
+        args = (fn.get('arguments') or '') if delta else json.loads(fn['arguments'])
         out.append(ToolUse(id=tc.get("id",""), name=fn.get("name",""), arguments=args, raw=raw))
     return out
 
@@ -63,13 +63,16 @@ def raw_msg(resp):
 # %% #9baac40e
 def norm_sse_event(ev, **kwargs):
     "Normalize a chat completion stream event."
-    # usage always arrives as a single final event with choices: []
-    fin = nested_idx(ev, 'choices', 0, 'finish_reason')
-    tcs = norm_tool_calls(ev, delta=True)
-    dlt = nested_idx(ev, 'choices', 0, 'delta') or {}
     if ev.get("error"): raise api_error_from_event(ev)
-    return Delta(text=dlt.get('content'), thinking=dlt.get('reasoning_content'), refusal=dlt.get('refusal'), tool_calls=tcs,
-        citations=dlt.get('annotations'), finish_reason=fin, usage=norm_usage(ev), raw=ev, **kwargs)
+    choice = nested_idx(ev, 'choices', 0) or {}  # Final usage event may have no choices.
+    d = choice.get('delta') or {}
+    parts = []
+    if thought := d.get('reasoning_content'): parts.append(Thinking(thought))
+    if text := d.get('content'): parts.append(Text(text))
+    if cites := d.get('annotations'): parts.append(Text('', citations=cites))
+    if refusal := d.get('refusal'): parts.append(Refusal(refusal))
+    parts.extend(norm_tool_calls(ev, delta=True))
+    return Delta(parts, finish_reason=choice.get('finish_reason'), usage=norm_usage(ev), raw=ev, **kwargs)
 
 # %% #cfec45b4
 def delta_index_fn(raw, part, last_typ, last_idx):
@@ -168,11 +171,7 @@ def denorm_tool_schs(tools):
     "Convert tools to OpenAI Chat format; already-nested dicts pass through unchanged."
     def convert(t):
         if isinstance(t, dict) and isinstance(t.get('function'), dict): return t
-        if (fn := fn_schema(t)) is None: return t
-        name,desc,params = fn
-        f = dict(name=name, description=desc, parameters=params)
-        if 'strict' in t: f['strict'] = t['strict']
-        return dict(type='function', function=f)
+        return dict(type='function', function=f) if (f:=_function_fields(t)) else t
     return [convert(t) for t in tools]
 
 # %% #659fdab9
@@ -192,7 +191,7 @@ def denorm_web_search(v): return v
 
 # %% #0f8cb4d1
 def denorm_system(sp, msgs): 
-    msgs.insert(0, dict(role='system', content=sys_text(part_txt(sp))))
+    msgs.insert(0, dict(role='system', content=sys_text(sp)))
     return msgs
 
 # %% #82f3615b
@@ -229,9 +228,7 @@ def mk_payload(msgs, model, vendor_name=None, **kwargs):
     return payload
 
 # %% #16e813d2
-def get_hdrs(api_key=None, oauth_token=None):
-    "Bearer auth: an OAuth access token, or else an API key from the argument or the environment"
-    return {"Authorization": f"Bearer {oauth_token or get_api_key(api_key, 'OPENAI_API_KEY')}"}
+_all_ = ['get_hdrs']
 
 
 # %% #f89e2bf6
@@ -248,5 +245,6 @@ def cost(usage, m):
 # %% #e2b0908e
 api_ns = dict(norm_tool_calls=norm_tool_calls, norm_parts=norm_parts, norm_finish=norm_finish, norm_usage=norm_usage,
     raw_msg=raw_msg, collate_raw=collate_raw, acollect_stream=acollect_stream, mk_payload=mk_payload, cost=cost, get_hdrs=get_hdrs,
+    raw_calls=lambda raw: [(tc, 'id') for tc in raw.get('tool_calls') or []],
     endpoint='/chat/completions')
 api_registry.register('openai_chat', **api_ns)

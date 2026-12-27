@@ -21,7 +21,7 @@ from fasttransport.errors import api_error_from_event
 
 from .types import *
 from aidialog.msg_parts import (Completion, Msg, Text, Thinking, Refusal, ToolUse, ToolResult, tool_text, MdStr,
-    InputImage, InputAudio, InputVideo, InputFile, sys_text, part_txt, resp_part)
+    InputImage, InputAudio, InputVideo, InputFile, sys_text, resp_part)
 from .streaming import *
 from .streaming import mk_acollect_stream
 
@@ -118,18 +118,17 @@ def response_id(self:Completion):
 def norm_sse_event(ev, **kwargs):
     "Normalize OpenAI Responses API stream event into Delta."
     typ = ev.get("type")
-    if typ == "response.output_text.delta": return Delta(text=ev.get("delta"), raw=ev, **kwargs)
-    if typ == "response.refusal.delta": return Delta(refusal=ev.get("delta"), raw=ev, **kwargs)
-    if typ in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"):
-        return Delta(thinking=ev.get("delta",""), raw=ev, **kwargs)
-    if typ == "response.output_text.annotation.added": return Delta(citations=[ev.get("annotation")], raw=ev, **kwargs)
-    if typ == "response.output_item.done":
-        tc = norm_tool_call(ev.get("item", {}))
-        return Delta(tool_calls=listify(tc), raw=ev, **kwargs)
+    if typ == "error": raise api_error_from_event(ev)
     if typ in ("response.completed", "response.incomplete"):
         resp = ev.get("response", {})
         return Delta(finish_reason=norm_finish(resp), usage=norm_usage(resp), raw=ev, **kwargs)
-    if typ == "error": raise api_error_from_event(ev)
+    if typ == "response.output_text.delta": p = Text(ev["delta"])
+    elif typ == "response.refusal.delta": p = Refusal(ev["delta"])
+    elif typ in ("response.reasoning_text.delta", "response.reasoning_summary_text.delta"): p = Thinking(ev["delta"])
+    elif typ == "response.output_text.annotation.added": p = Text('', citations=[ev["annotation"]])
+    elif typ == "response.output_item.done": p = norm_tool_call(ev.get("item", {}))
+    else: return
+    return Delta(p, raw=ev, **kwargs)
 
 # %% #66370799
 def delta_index_fn(raw, part, last_typ, last_idx):
@@ -216,13 +215,19 @@ def denorm_msgs(msgs:list[Msg], proxy=False):
     return res
 
 # %% #f280226d
+def _function_fields(t):
+    if (schema := fn_schema(t)) is None: return
+    name,desc,params = schema
+    fields = dict(name=name, description=desc, parameters=params)
+    src = t['function'] if isinstance(t.get('function'), dict) else t
+    if 'strict' in src: fields['strict'] = src['strict']
+    return fields
+
 def denorm_tool_schs(tools):
     "Convert canonical tools to OpenAI Responses format."
     def convert(t):
         if isinstance(t, dict) and t.get('type')=='function' and 'name' in t and 'parameters' in t: return t
-        if (fn := fn_schema(t)) is None: return t
-        name, desc, params = fn
-        return dict(type='function', name=name, description=desc, parameters=params)
+        return dict(type='function', **f) if (f:=_function_fields(t)) else t
     return [convert(t) for t in tools]
 
 # %% #a6bc189c
@@ -250,7 +255,7 @@ def denorm_web_search(v):
     return t
 
 # %% #18346f93
-def denorm_system(sp): return dict(type='message', role='developer', content=[{'type': 'input_text', 'text': sys_text(part_txt(sp))}])
+def denorm_system(sp): return dict(type='message', role='developer', content=[{'type': 'input_text', 'text': sys_text(sp)}])
 
 # %% #4ced282f
 def denorm_image(p): return resp_part(p)
@@ -300,5 +305,6 @@ def cost(usage, m):
 # %% #07114b55
 api_ns = dict(norm_tool_calls=norm_tool_calls, norm_parts=norm_parts, norm_finish=norm_finish, norm_usage=norm_usage,
     supports_previous_response_id=True, raw_msg=raw_msg, collate_raw=collate_raw, acollect_stream=acollect_stream, mk_payload=mk_payload,
+    raw_calls=lambda raw: [(it, 'call_id') for it in raw if it.get('type') == 'function_call'],
     cost=cost, get_hdrs=get_hdrs, endpoint='/responses')
 api_registry.register('openai', **api_ns)

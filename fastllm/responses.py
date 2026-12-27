@@ -23,7 +23,7 @@ from fastcore.funccall import call_func_async, get_schema
 from fasttransport.errors import APIError
 
 from .acomplete import _start_completion
-from .types import UsageStats
+from .types import UsageStats, sync_raw_call_ids
 from .streaming import Status, astream_with_complete
 from aidialog.msg_parts import (Msg, Text, Refusal, Thinking, ToolUse, ToolResult, resp_text_types,
     Completion, MdStr, tool_text, msg2dict, dict2msg, from_resp_parts)
@@ -86,23 +86,6 @@ def _new_id(prefix): return f'{prefix}_{secrets.token_hex(16)}'
 
 def _history_call_ids(history):
     return {p.id for m in (history or ()) for p in m.content if isinstance(p, ToolUse) and not p.server and p.id}
-
-def _raw_tool_entries(raw, raw_api):
-    if raw_api == 'gemini' and isinstance(raw, dict): return [(p['functionCall'], 'id') for p in raw.get('parts') or [] if 'functionCall' in p]
-    if raw_api == 'anthropic' and isinstance(raw, dict): return [(b, 'id') for b in raw.get('content') or [] if b.get('type') == 'tool_use']
-    if raw_api == 'openai' and isinstance(raw, list): return [(it, 'call_id') for it in raw if it.get('type') == 'function_call']
-    if raw_api == 'openai_chat' and isinstance(raw, dict): return [(it, 'id') for it in raw.get('tool_calls') or []]
-    return []
-
-def _sync_raw_call_ids(msg):
-    "Keep `msg.raw` tool-call IDs aligned with non-server `ToolUse` parts in `msg.content`."
-    if not msg.raw or not msg.raw_api: return
-    tcs = [p for p in msg.content if isinstance(p, ToolUse) and not p.server]
-    entries = _raw_tool_entries(msg.raw, msg.raw_api)
-    if not tcs or not any(d.get(k) != tc.id for (d,k),tc in zip(entries, tcs)): return
-    raw = copy.deepcopy(msg.raw)
-    for (d,k),tc in zip(_raw_tool_entries(raw, msg.raw_api), tcs): d[k] = tc.id
-    msg.raw = raw
 
 # %% #ab1a57d7
 def _arguments(args): return args if isinstance(args, str) else json.dumps(args or {}, separators=(',', ':'))
@@ -231,7 +214,7 @@ async def call(self:AsyncResponses, turn):
 @patch
 def state(self:ResponseTurn, comp, results=()):
     "Build the next continuation state; `results` are server tool results answering `comp`'s calls."
-    _sync_raw_call_ids(comp.message)
+    sync_raw_call_ids(comp.message)
     history = (*self.history, comp.message, *([Msg('tool', list(results))] if results else []))
     return ResponseState(self.id, self.body['model'], history, comp.response_id, self.body['prompt_cache_key'], self.system)
 
@@ -363,7 +346,7 @@ def close_thinking(self:_ResponseStream):
 @patch
 def part_events(self:_ResponseStream, part):
     if isinstance(part, Status): return []
-    if isinstance(part, Thinking): return self.thinking_events(part)
+    if isinstance(part, Thinking): return self.close_text() + self.thinking_events(part)
     events = self.close_thinking()
     if isinstance(part, Refusal): part = Text(part.text)
     if isinstance(part, Text): events += self.text_events(part)
