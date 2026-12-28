@@ -88,7 +88,9 @@ def _route_client(model, vendor_name, api_name, api_key, oauth_token, base_url, 
     else: raise ValueError(f"Model {model} can't be auto resolved, {err_msg}")
     api = api_registry[api_name]
     headers = api.get_hdrs(api_key, oauth_token) if api_key or oauth_token else getattr(api, 'protocol_headers', {})
-    cli = AsyncHttpCli(base_url, base_headers=merge(headers, ifnone(xtra_hdrs, {})), client=http_client, timeout=timeout, retries=0)
+    headers = httpx2.Headers(headers)
+    headers.update(xtra_hdrs)
+    cli = AsyncHttpCli(base_url, base_headers=headers, client=http_client, timeout=timeout, retries=0)
     return (cli,api_name,vendor_name),proxy_model,target if proxy_model and target else vendor_name
 
 def mk_client(model=None, vendor_name=None, api_name=None, api_key=None, oauth_token=None, base_url=None, xtra_hdrs=None, timeout=_timeout, http_client=None):
@@ -148,15 +150,12 @@ def build_payload(msgs, model, api_name=None, vendor_name=None, **kwargs):
     return _payload(api_registry[api_name], msgs, model, vendor_name, **kwargs)
 
 def _payload(api, msgs, model, vendor_name, **kwargs):
-    msgs = _tool_messages(msgs)
-    if (prep := getattr(api, 'prep_cache', None)) and (ci := kwargs.get('cache_idxs')):
-        msgs, kwargs['system'] = prep(msgs, ci, kwargs.get('system'), kwargs.get('ttl'))
-    return api.mk_payload(msgs, model, vendor_name=vendor_name, **kwargs)
+    return api.mk_payload(_tool_messages(msgs), model, vendor_name=vendor_name, **kwargs)
 
 # %% #0a1b5a22
 @delegates(payload_kwargs)
 async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, oauth_token=None, base_url=None, endpoint=None, xtra_body=None, xtra_hdrs=None,
-    stream=False, previous_response_id=None, stop_callables=None, retries=2, retry_delay=0.5, http_client=None, **kwargs):
+    stream=False, previous_response_id=None, stop_callables=None, retries=2, retry_delay=0.5, http_client=None, check_input=None, **kwargs):
     "Return a `Completion`, or an async iterator of parts and a final `Completion` when `stream=True`."
     if api_key and oauth_token: raise ValueError('Pass `api_key` or `oauth_token`, not both: a request has one identity')
     model,api_name,vendor_name = _resolve_target(model, api_name, vendor_name, base_url)
@@ -180,12 +179,14 @@ async def acomplete(msgs, model, api_name=None, vendor_name=None, api_key=None, 
         kwargs['previous_response_id'] = previous_response_id
     body = _payload(api, msgs, send_model, vendor_name, stream=req_stream, **kwargs) | ifnone(xtra_body, {})
     if cli is not None:
-        headers = xtra_hdrs or {}
-        if hk := vendor_hdrs.get(vendor_name): headers = hk(body, headers)
+        if hk := vendor_hdrs.get(vendor_name): xtra_hdrs = hk(body, xtra_hdrs or {})
+        if xtra_hdrs: cli.transport.base_headers.update(xtra_hdrs)
+    if check_input: await check_input(cli, body)
+    if cli is not None:
         ep = endpoint or api.endpoint
         path,params = ep(send_model, req_stream) if callable(ep) else (ep, None)
         async def request(body=body):
-            send = partial(provider_req, cli, path, body, params=params, stream=req_stream, headers=headers)
+            send = partial(provider_req, cli, path, body, params=params, stream=req_stream)
             return await send() if req_stream else await errors.retry_model_call(send, retries, retry_delay)
         if hook := getattr(api, 'request', None): request = partial(hook, request, body, stream=req_stream)
 
