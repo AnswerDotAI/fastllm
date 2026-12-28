@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.111
+
+### Breaking Changes
+
+- Open the provider stream before returning a Responses iterator and check prepared inputs ([#171](https://github.com/AnswerDotAI/fastllm/pull/171)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.110
 
 ### Breaking Changes
