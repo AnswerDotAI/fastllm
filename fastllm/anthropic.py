@@ -9,7 +9,8 @@ __all__ = ['ant_tc_types', 'norm_tool_call', 'norm_tool_calls', 'norm_usage', 'f
            'norm_parts', 'raw_msg', 'norm_tr_parts', 'norm_sse_event', 'delta_index_fn', 'collate_raw',
            'acollect_stream', 'denorm_user', 'denorm_tool_result', 'denorm_tool_use', 'denorm_assistant', 'denorm_tool',
            'denorm_msgs', 'denorm_tool_schs', 'denorm_tool_choice', 'denorm_reasoning', 'denorm_web_search',
-           'denorm_system', 'denorm_image', 'denorm_file', 'apply_cache_idxs', 'mk_payload', 'get_hdrs', 'cost']
+           'denorm_system', 'denorm_image', 'denorm_file', 'apply_cache_idxs', 'mk_payload', 'count_tokens', 'get_hdrs',
+           'cost']
 
 # %% #02afd3d7
 import json, copy
@@ -331,19 +332,28 @@ def apply_cache_idxs(
 # %% #587d4fe5
 @delegates(payload_kwargs)
 def mk_payload(msgs, model, vendor_name=None, **kwargs):
+    system = kwargs.get('system')
+    if idxs := kwargs.get('cache_idxs'): msgs,system = apply_cache_idxs(msgs, idxs, system, kwargs.get('ttl'))
     max_tokens = kwargs.get('max_tokens')
     if max_tokens is None:
         vendor = 'anthropic' if vendor_name in (None, 'custom') else vendor_name
         max_tokens = get_model_info(model, vendor).get('max_output_tokens') or 1024
     payload = dict(model=model, messages=denorm_msgs(msgs), max_tokens=max_tokens)
     if kwargs.get('stream'):                payload['stream'] = True
-    if sp:=kwargs.get('system'):            payload['system'] = denorm_system(sp)
+    if system:                              payload['system'] = denorm_system(system)
     if tools:=kwargs.get('tools'):          payload['tools'] = denorm_tool_schs(tools)
     if tchc:=kwargs.get('tool_choice'):     payload['tool_choice'] = denorm_tool_choice(tchc)
     if thk:=kwargs.get('reasoning_effort'): payload.update(denorm_reasoning(thk, vendor_name))
     if (wopts:=kwargs.get('web_search_options')) is not None: payload.setdefault('tools', []).append(denorm_web_search(wopts))
     if (temp:=kwargs.get('temperature')) is not None: payload['temperature'] = temp
     return payload
+
+async def count_tokens(cli, payload, *, threshold=0):
+    "Count input tokens in a prepared Messages payload. Skip the request and return None up to `threshold` serialized input characters."
+    fields = ('model', 'messages', 'system', 'tools', 'tool_choice', 'thinking', 'output_config')
+    body = {k:v for k,v in payload.items() if k in fields}
+    if threshold and len(json.dumps(body, ensure_ascii=False)) <= threshold: return
+    return (await provider_req(cli, '/v1/messages/count_tokens', body))['input_tokens']
 
 # %% #60d52c1f
 def get_hdrs(api_key=None, oauth_token=None):
@@ -367,4 +377,4 @@ def cost(usage, m):
 api_registry.register('anthropic', norm_tool_calls=norm_tool_calls, norm_parts=norm_parts, norm_finish=norm_finish, norm_usage=norm_usage,
     finalize_usage=finalize_usage, raw_msg=raw_msg, collate_raw=collate_raw, acollect_stream=acollect_stream, mk_payload=mk_payload,
     raw_calls=lambda raw: [(b, 'id') for b in raw.get('content') or [] if b.get('type') == 'tool_use'],
-    cost=cost, get_hdrs=get_hdrs, protocol_headers=_protocol_headers, prep_cache=apply_cache_idxs, endpoint='/v1/messages')
+    cost=cost, get_hdrs=get_hdrs, protocol_headers=_protocol_headers, endpoint='/v1/messages')

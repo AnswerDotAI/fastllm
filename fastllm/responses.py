@@ -206,7 +206,7 @@ class AsyncResponses:
 # %% #373f7d5e
 @patch
 async def call(self:AsyncResponses, turn):
-    "Start a provider stream, waiting for its first chunk before returning"
+    "Start a provider stream and wait for its first chunk."
     return await _start_completion(turn.provider_messages, stream=True, **turn.provider_kwargs, **turn.call_kwargs)
 
 
@@ -249,8 +249,7 @@ def pending_response(turn):
 class _ResponseStream(BasicRepr):
     def __init__(self, turn):
         self.turn,self.seq,self.output = turn,0,[]
-        self.message_id,self.message_index,self.text,self.annotations = None,None,'',[]
-        self.reasoning_id,self.reasoning_index,self.reasoning_text = None,None,''
+        self.active = None
         self.calls,self.used_call_ids = {},_history_call_ids(turn.history)
 
     def add_item(self, item):
@@ -269,38 +268,46 @@ class _ResponseStream(BasicRepr):
 # %% #394b3c6f
 @patch
 def text_events(self:_ResponseStream, part):
-    events = []
-    if self.message_id is None:
-        self.message_id,self.message_index = _new_id('msg'),len(self.output)
-        item = dict(id=self.message_id, type='message', status='in_progress', role='assistant', content=[])
+    events = self.close_item('output_text')
+    if not self.active:
+        self.active = dict(type='output_text', text='', annotations=[])
+        self.address = dict(item_id=_new_id('msg'), output_index=len(self.output), content_index=0)
+        item = dict(id=self.address['item_id'], type='message', status='in_progress', role='assistant', content=[])
         events.append(self.add_item(item))
-        content = dict(type='output_text', text='', annotations=[])
-        events.append(self.event('response.content_part.added', item_id=self.message_id,
-            output_index=self.message_index, content_index=0, part=content))
-    self.text += part.text or ''
-    self.annotations.extend(part.citations or [])
-    if part.text:
-        events.append(self.event('response.output_text.delta', item_id=self.message_id,
-            output_index=self.message_index, content_index=0, delta=part.text))
+        events.append(self.event('response.content_part.added', part=self.active, **self.address))
+    self.active['text'] += part.text or ''
+    self.active['annotations'].extend(part.citations or [])
+    if part.text: events.append(self.event('response.output_text.delta', delta=part.text, **self.address))
     return events
 
 @patch
-def close_text(self:_ResponseStream):
-    if self.message_id is None: return []
-    content = dict(type='output_text', text=self.text, annotations=self.annotations)
-    item = dict(id=self.message_id, type='message', status='completed', role='assistant', content=[content])
-    kw = dict(item_id=self.message_id, output_index=self.message_index, content_index=0)
-    events = [self.event('response.output_text.done', text=self.text, **kw), self.event('response.content_part.done', part=content, **kw)]
-    events += [self.event('response.output_text.annotation.added', annotation_index=i, annotation=c, **kw) for i,c in enumerate(self.annotations)]
-    events.append(self.done_item(self.message_index, item))
-    self.message_id,self.text,self.annotations = None,'',[]
+def close_item(self:_ResponseStream, keep=None):
+    "Finish the open message or reasoning item before starting another."
+    if not self.active or self.active['type']==keep: return []
+    content,self.active = self.active,None
+    kw,text = self.address,content['text']
+    index = kw['output_index']
+    if content['type']=='summary_text':
+        return [self.event('response.reasoning_summary_text.done', text=text, **kw),
+            self.event('response.reasoning_summary_part.done', part=content, **kw),
+            self.done_item(index, _reasoning_item(kw['item_id'], text))]
+    events = [self.event('response.output_text.done', text=text, **kw), self.event('response.content_part.done', part=content, **kw)]
+    events += [self.event('response.output_text.annotation.added', annotation_index=i, annotation=c, **kw) for i,c in enumerate(content['annotations'])]
+    events.append(self.done_item(index, dict(self.output[index], status='completed', content=[content])))
     return events
 
 # %% #d1679663
+@patch
+def tool_owner(self:ResponseTurn, call):
+    "Return the owner of a tool call: provider, host or client."
+    if call.server: return 'provider'
+    return 'host' if call.name in self.server_tools else 'client'
+
 def _call_key(call): return call.id, nested_idx(call.raw, 'index')
+
 @patch
 def tool_events(self:_ResponseStream, part):
-    owner = 'provider' if part.server else 'host' if part.name in self.turn.server_tools else 'client'
+    owner = self.turn.tool_owner(part)
     cid,key = part.id,_call_key(part)
     if not cid or key in self.calls or (not part.server and cid in self.used_call_ids): cid = _new_id('call')
     if not part.server: self.used_call_ids.add(cid)
@@ -320,44 +327,31 @@ def tool_events(self:_ResponseStream, part):
 # %% #b39bd07d
 @patch
 def thinking_events(self:_ResponseStream, part):
-    events = []
-    if self.reasoning_id is None:
-        self.reasoning_id,self.reasoning_index,self.reasoning_text = _new_id('rs'),len(self.output),''
-        events.append(self.add_item(_reasoning_item(self.reasoning_id)))
-        events.append(self.event('response.reasoning_summary_part.added', item_id=self.reasoning_id,
-            output_index=self.reasoning_index, summary_index=0, part=dict(type='summary_text', text='')))
-    self.reasoning_text += part.text or ''
-    if part.text:
-        events.append(self.event('response.reasoning_summary_text.delta', item_id=self.reasoning_id,
-            output_index=self.reasoning_index, summary_index=0, delta=part.text))
+    events = self.close_item('summary_text')
+    if not self.active:
+        self.active = dict(type='summary_text', text='')
+        self.address = dict(item_id=_new_id('rs'), output_index=len(self.output), summary_index=0)
+        events.append(self.add_item(_reasoning_item(self.address['item_id'])))
+        events.append(self.event('response.reasoning_summary_part.added', part=self.active, **self.address))
+    self.active['text'] += part.text or ''
+    if part.text: events.append(self.event('response.reasoning_summary_text.delta', delta=part.text, **self.address))
     return events
-
-@patch
-def close_thinking(self:_ResponseStream):
-    "Events closing the open reasoning item, if any"
-    if self.reasoning_id is None: return []
-    rid,text,kw = self.reasoning_id,self.reasoning_text,dict(item_id=self.reasoning_id, output_index=self.reasoning_index, summary_index=0)
-    self.reasoning_id = None
-    return [self.event('response.reasoning_summary_text.done', text=text, **kw),
-        self.event('response.reasoning_summary_part.done', part=dict(type='summary_text', text=text), **kw),
-        self.done_item(self.reasoning_index, _reasoning_item(rid, text))]
 
 # %% #7086fbeb
 @patch
 def part_events(self:_ResponseStream, part):
     if isinstance(part, Status): return []
-    if isinstance(part, Thinking): return self.close_text() + self.thinking_events(part)
-    events = self.close_thinking()
+    if isinstance(part, Thinking): return self.thinking_events(part)
     if isinstance(part, Refusal): part = Text(part.text)
-    if isinstance(part, Text): events += self.text_events(part)
-    elif isinstance(part, ToolUse): events += self.close_text() + self.tool_events(part)
-    return events
+    if isinstance(part, Text): return self.text_events(part)
+    if isinstance(part, ToolUse): return self.close_item() + self.tool_events(part)
+    return self.close_item('output_text')
 
 # %% #c96550ce
 @patch
 def close_parts(self:_ResponseStream, calls):
     "Match calls by provider ID and stream index. Calls without either use arrival order."
-    events,matched = self.close_thinking(),[]
+    events,matched = self.close_item(),[]
     for call in calls:
         key = _call_key(call)
         if not self.calls.get(key): events += self.part_events(call)
@@ -367,31 +361,41 @@ def close_parts(self:_ResponseStream, calls):
     return events,matched
 
 @patch
-async def end_step(self:_ResponseStream, calls):
-    "Run host tools concurrently and report results in call order. Continue only when the host has results and no calls need the client."
-    events,results,client = self.close_text(),[],False
-    pending = []
+def tool_result(self:_ResponseStream, index, call):
+    item = dict(self.output[index], status='completed', output=call.text or '')
+    if isinstance(call.text, MdStr): item['md'] = True
+    return self.done_item(index, item)
+
+@patch
+async def _end_step(self:ResponseTurn, comp, calls):
+    "Run host tools concurrently in call order. Only continue if the client has no tools to run."
+    pending,client = [],False
     async with asyncio.TaskGroup() as group:
         for index,owner,call in calls:
             if owner=='client':
                 client = True
                 continue
             task = None
-            if owner=='host': task = group.create_task(call_func_async(call.name, call.arguments, ns=self.turn.server_tools, raise_on_err=False))
+            if owner=='host': task = group.create_task(call_func_async(call.name, call.arguments, ns=self.server_tools, raise_on_err=False))
             pending.append((index,call,task))
+    completed,results = [],[]
     for index,call,task in pending:
         if task is not None:
             call = ToolResult(id=call.id, name=call.name, arguments=call.arguments, text=tool_text(task.result()))
             results.append(call)
-        item = dict(self.output[index], status='completed', output=call.text or '')
-        if isinstance(call.text, MdStr): item['md'] = True
-        events.append(self.done_item(index, item))
-    return events,results,bool(results) and not client
+        completed.append((index,call))
+    state = self.state(comp, results)
+    return completed,state,self.server_turn(state) if results and not client else None
 
 # %% #e10c928b
 @patch
-async def events(self:AsyncResponses, turn, finalize=None, stream=None):
-    sse,stats = _ResponseStream(turn),UsageStats()
+def events(self:AsyncResponses, turn, finalize=None, stream=None):
+    "Iterate a turn lazily, optionally starting with an already opened stream."
+    return self._events(_ResponseStream(turn), finalize, stream)
+
+@patch
+async def _events(self:AsyncResponses, sse, finalize, stream):
+    turn,stats = sse.turn,UsageStats()
     response,start = pending_response(turn),len(turn.history)
     yield sse.event('response.created', response=response)
     try:
@@ -405,11 +409,9 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
             elif stats is not None: stats += UsageStats.from_response(comp)
             events,calls = sse.close_parts(comp.tool_calls)
             for event in events: yield event
-            events,results,again = await sse.end_step(calls)
-            for event in events: yield event
-            next_state = turn.state(comp, results)
-            if not again: break
-            turn = turn.server_turn(next_state)
+            completed,next_state,turn = await turn._end_step(comp, calls)
+            for index,call in completed: yield sse.tool_result(index, call)
+            if turn is None: break
         _finish_response(response, sse.output, comp.finish_reason, stats)
         response['messages'] = [msg2dict(m) for m in next_state.history[start:]]
         if finalize:
@@ -421,18 +423,18 @@ async def events(self:AsyncResponses, turn, finalize=None, stream=None):
 
 # %% #cc32ce40
 @patch
-def serve(self:AsyncResponses, turn, finalize=None, stream=None, timeout=None):
-    "The frames of `events`, from a task that outlives its reader, so a disconnected client still gets its turn finalized"
-    q = asyncio.Queue()
+async def serve(self:AsyncResponses, turn, finalize=None, stream=None, deadline=None):
+    "Open the first stream before sending headers. Finish the turn after disconnect, up to the event loop's absolute `deadline`."
+    if stream is None:
+        async with asyncio.timeout_at(deadline): stream = await self.call(turn)
+    sse,q = _ResponseStream(turn),asyncio.Queue()
     async def _run():
-        sent = 0
         try:
-            async with asyncio.timeout(timeout):
-                async for frame in self.events(turn, finalize=finalize, stream=stream):
+            async with asyncio.timeout_at(deadline):
+                async for frame in self._events(sse, finalize, stream):
                     if q is not None: q.put_nowait(frame)
-                    sent += 1
         except TimeoutError:
-            if q is not None: q.put_nowait(response_event('error', sent, code='timeout', message=f'turn exceeded {timeout}s', param=None))
+            if q is not None: q.put_nowait(sse.event('error', code='timeout', message='turn timed out', param=None))
         finally:
             if q is not None: q.put_nowait(None)
     t = asyncio.create_task(_run())
