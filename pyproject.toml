@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "python-fastllm"
-description = ""
+description = "Async LLM calls with shared message, tool and streaming formats"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
