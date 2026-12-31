@@ -77,14 +77,14 @@ def search_results(parts, blocks):
     return parts
 
 # %% #20d2e803
-def _url_cite(c): return dict(type='url_citation', url=c['url'], title=c.get('title', ''))
+def _url_citations(cites):
+    return [dict(type='url_citation', url=c['url'], title=c.get('title', '')) for c in listify(cites) if c.get('url')]
 
 def _norm_part(b):
     typ = b.get('type', 'text')
     if typ in ('thinking','redacted_thinking'): return Thinking(b.get("thinking", ""), raw=b)
     if typ!='text': return norm_tool_call(b)
-    cites = [_url_cite(c) for c in b.get('citations') or [] if c.get('url')]
-    return Text(b.get("text", ""), citations=cites, raw=b)
+    return Text(b.get("text", ""), citations=_url_citations(b.get('citations')), raw=b)
 
 def norm_parts(resp):
     "Canonical parts of a response; a text block's web citations become `url_citation`s"
@@ -113,27 +113,29 @@ def norm_tr_parts(content):
     return parts
 
 # %% #a3869e31
+def _block_delta(d):
+    typ = d['type']
+    if typ == "text_delta" and d['text']: return Text(d['text'])
+    if typ == "thinking_delta" and d['thinking']: return Thinking(d['thinking'])
+    if typ == "input_json_delta": return ToolUse(arguments=d['partial_json'])
+    if typ == "citations_delta" and (cites := _url_citations(d.get('citation'))): return Text('', citations=cites)
+
+def _refusal(d):
+    if d.get('stop_reason')!='refusal': return
+    details = d.get('stop_details') or {}
+    return Refusal(': '.join(filter(None, [details.get('category'), details.get('explanation')])) or 'Request refused.')
+
 def norm_sse_event(ev, **kwargs):
     typ = ev.get("type")
     p = None
     if typ == "content_block_start":
         p = norm_tool_call(ev.get("content_block", {}))
         if p and not p.arguments: p.arguments = ''
-    elif typ == "content_block_delta":
-        d = ev['delta']
-        dtyp = d['type']
-        if dtyp == "text_delta" and d['text']: p = Text(d['text'])
-        elif dtyp == "thinking_delta" and d['thinking']: p = Thinking(d['thinking'])
-        elif dtyp == "input_json_delta": p = ToolUse(arguments=d['partial_json'])
-        elif dtyp == "citations_delta":
-            if cites := [_url_cite(c) for c in listify(d.get('citation')) if c.get('url')]: p = Text('', citations=cites)
+    elif typ == "content_block_delta": p = _block_delta(ev['delta'])
     elif typ == "content_block_stop": return Delta(end_index=ev['index'], raw=ev, **kwargs)
     elif typ == "message_delta":
         d = ev['delta']
-        if d.get('stop_reason')=='refusal':
-            details = d.get('stop_details') or {}
-            p = Refusal(': '.join(filter(None, [details.get('category'), details.get('explanation')])) or 'Request refused.')
-        return Delta(p, finish_reason=norm_finish(d), usage=norm_usage(ev), raw=ev, **kwargs)
+        return Delta(_refusal(d), finish_reason=norm_finish(d), usage=norm_usage(ev), raw=ev, **kwargs)
     elif typ == "error": raise api_error_from_event(ev)
     return Delta(p, raw=ev, **kwargs)
 

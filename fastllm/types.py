@@ -329,8 +329,9 @@ effort_codes = dict(n='none', l='low', m='medium', h='high', x='xhigh')
 
 def effort_code(v):
     "The effort code (`n l m h x`) for an effort name, code, or level 0-3"
-    if isinstance(v, int): return 'lmhx'[v]
-    return {**{v:k for k,v in effort_codes.items()}, 'max':'x'}.get(v, v)
+    if isinstance(v, str): return {**{v:k for k,v in effort_codes.items()}, 'max':'x'}.get(v, v)
+    if type(v) is not int or not 0<=v<=3: raise ValueError('Reasoning level must be an integer from 0 to 3')
+    return 'lmhx'[v]
 
 def effort_levels(info):
     "Ordered reasoning effort levels a model accepts, lowest first, from its metadata `info`; empty when it does not reason"
@@ -430,7 +431,7 @@ def approx_pricing(nm, vendor_name, out=10, cache=80, inp=10, markup=0):
 def is_deepseek_peak_hour(dt=None):
     "Check whether current UTC time is in DeepSeek peak pricing hours."
     dt = dt or datetime.now(timezone.utc)
-    h = dt.hour + dt.minute/60
+    h = dt.hour
     return dt.weekday() < 5 and (1 <= h < 4 or 6 <= h < 10)
 
 # %% #4c701619

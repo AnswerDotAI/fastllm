@@ -52,14 +52,20 @@ def _text_content(content):
     if isinstance(content, str): return content
     return ''.join(o.get('text', '') for o in _input_items(content) if o.get('type') in resp_text_types)
 
-def _call_args(args):
-    if not isinstance(args, str) or not args: return args or {}
-    try: return json.loads(args)
-    except json.JSONDecodeError: return args
+def _input_call(item):
+    args = item.get('arguments') or {}
+    if isinstance(args, str):
+        try: args = json.loads(args)
+        except json.JSONDecodeError: pass
+    return ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=args)
+
+def _input_result(item):
+    out = item.get('output', '')
+    return ToolResult(id=item.get('call_id'), name=item.get('name', ''), text=out if isinstance(out, str) else _msg_parts(out))
 
 def response_input(inp):
     "Convert Responses input items to canonical messages and instructions."
-    if isinstance(inp, str): return [Msg('user', [Text(inp)])], ''
+    if isinstance(inp, str): inp = [dict(role='user', content=inp)]
     msgs,systems = [],[]
     def append(role, part):
         # A provider replays raw messages verbatim and would lose any appended parts.
@@ -72,20 +78,13 @@ def response_input(inp):
             role,content = item.get('role', 'user'),item.get('content', '')
             if role in ('system', 'developer'): systems.append(_text_content(content))
             else: msgs.append(Msg(role, _msg_parts(content)))
-        elif typ == 'function_call':
-            append('assistant', ToolUse(id=item.get('call_id'), name=item.get('name'), arguments=_call_args(item.get('arguments'))))
-        elif typ == 'function_call_output':
-            out = item.get('output', '')
-            append('tool', ToolResult(id=item.get('call_id'), name=item.get('name', ''),
-                text=out if isinstance(out, str) else _msg_parts(out)))
+        elif typ == 'function_call': append('assistant', _input_call(item))
+        elif typ == 'function_call_output': append('tool', _input_result(item))
         elif typ != 'reasoning': raise ResponsesError(f'Unsupported input item type: {typ}', param='input')
     return msgs,'\n\n'.join(filter(None, systems))
 
 # %% #7154feb3
 def _new_id(prefix): return f'{prefix}_{secrets.token_hex(16)}'
-
-def _history_call_ids(history):
-    return {p.id for m in (history or ()) for p in m.content if isinstance(p, ToolUse) and not p.server and p.id}
 
 # %% #ab1a57d7
 def _arguments(args): return args if isinstance(args, str) else json.dumps(args or {}, separators=(',', ':'))
@@ -180,6 +179,10 @@ class ResponseTurn(BasicRepr):
         self.provider_previous_id = previous.provider_response_id if previous else None
         self.provider_messages = new_msgs if self.provider_previous_id else list(history)
         self.provider_kwargs['previous_response_id'] = self.provider_previous_id
+        self.call_names = {p.id:p.name for m in history for p in m.content if isinstance(p, ToolUse) and not p.server and p.id}
+        for m in new_msgs:
+            for p in m.content:
+                if isinstance(p, ToolResult) and not p.name: p.name = self.call_names.get(p.id, '')
 
 # %% #a648297f
 class AsyncResponses:
@@ -193,10 +196,6 @@ class AsyncResponses:
         if previous and previous.model != model: raise ResponsesError('model must match the previous response', param='model')
         new_msgs,input_system = response_input(body['input'])
         history = (*previous.history, *new_msgs) if previous else tuple(new_msgs)
-        names = {p.id: p.name for m in history for p in m.content if isinstance(p, ToolUse)}
-        for m in new_msgs:
-            for p in m.content:
-                if isinstance(p, ToolResult) and not p.name: p.name = names.get(p.id, '')
         system = '\n\n'.join(filter(None, [previous.system if previous else '', input_system]))
         key = body.get('prompt_cache_key') or (previous.prompt_cache_key if previous else None) or secrets.token_hex(16)
         body = body | dict(prompt_cache_key=key)
@@ -250,7 +249,7 @@ class _ResponseStream(BasicRepr):
     def __init__(self, turn):
         self.turn,self.seq,self.output = turn,0,[]
         self.active = None
-        self.calls,self.used_call_ids = {},_history_call_ids(turn.history)
+        self.calls,self.used_call_ids = {},set(turn.call_names)
 
     def add_item(self, item):
         self.output.append(item)

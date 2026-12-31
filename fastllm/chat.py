@@ -196,12 +196,12 @@ def _short_results(msgs, tmsg):
 
 @patch
 async def _complete(self:AsyncChat, msgs, params, tmsg):
-    "Retry only a tool follow-up rejected before the first item."
-    try: return await _start_completion(msgs, self.model, **params)
+    "Return the stream and whether a rejected tool follow-up required a shorter, final retry."
+    try: return await _start_completion(msgs, self.model, **params), False
     except ContextWindowExceededError:
         if tmsg is None: raise
-        params.update(tool_choice='none', web_search_options=None)
-        return await _start_completion(_short_results(msgs, tmsg), self.model, **params)
+        params = dict(params, tool_choice='none', web_search_options=None)
+        return await _start_completion(_short_results(msgs, tmsg), self.model, **params), True
 
 # %% #1361515a
 @patch
@@ -242,7 +242,8 @@ async def __call__(
             params = self._prep_call(search, think, max_tokens, system=self.sp, stream=stream,
                 tool_choice=tool_choice, temperature=None if think else ifnone(temp,self.temp), **kwargs)
 
-            parts = astream_with_complete(await self._complete(msgs, params, tmsg), postproc)
+            items,retried = await self._complete(msgs, params, tmsg)
+            parts = astream_with_complete(items, postproc)
             async for p in parts:
                 if isinstance(p, Thinking) and self.showthink: p.showthink = True
                 yield p
@@ -258,10 +259,11 @@ async def __call__(
             self._track(res)
             yield res
 
-            if params['tool_choice']=='none': return
+            if retried or tool_choice=='none': return
             if not (tcs := [tc for tc in res.tool_calls if not tc.server]): return
-            tres = await parallel_async(_alite_call_func, tcs, timeout=tc_timeout, n_workers=n_workers, pause=pause, names=names, ns=self.ns)
-            tmsg = mk_tool_res_msg(tcs, tres)
+            tres = await parallel_async(_alite_call_func, tcs, timeout=tc_timeout, n_workers=n_workers, pause=pause,
+                                        names=names, ns=self.ns, return_exceptions=True)
+            tmsg = mk_tool_res_msg(tcs, [repr(r) if isinstance(r, Exception) else r for r in tres])
             for r in tmsg.content: yield r
             hist.append(tmsg)
             yield Refresh()
