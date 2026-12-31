@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.113
+
+### New Features
+
+- Share vendor credential lookup across clients and header helpers ([#173](https://github.com/AnswerDotAI/fastllm/pull/173)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.112
 
 ### Bug Fixes
