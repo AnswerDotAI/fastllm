@@ -2,6 +2,13 @@
 
 <!-- do not remove -->
 
+## 0.0.112
+
+### Bug Fixes
+
+- Keep other tool results when one AsyncChat call times out ([#172](https://github.com/AnswerDotAI/fastllm/pull/172)), thanks to [@jph00](https://github.com/jph00)
+
+
 ## 0.0.111
 
 ### Breaking Changes
